@@ -1,0 +1,5 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../../../src/AdaskoTheBeAsT.FileTransfer.Source.Multipart/AdaskoTheBeAsT.FileTransfer.Source.Multipart.csproj" />
+  </ItemGroup>
+</Project>

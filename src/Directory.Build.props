@@ -1,0 +1,65 @@
+<Project>
+
+  <!--
+    Shared build and packaging props for every src/ project.
+    Imports the repository-root Directory.Build.props first so analyzer
+    configuration, LangVersion, ImplicitUsings, Nullable, TreatWarningsAsErrors,
+    Version, etc. stay defined in a single place.
+  -->
+  <Import Project="$([MSBuild]::GetPathOfFileAbove('Directory.Build.props', '$(MSBuildThisFileDirectory)../'))" />
+
+  <PropertyGroup>
+    <TargetFrameworks>net11.0;net10.0</TargetFrameworks>
+
+    <!-- Authoring / repository identity shared by every shipping package. -->
+    <Authors>Adam "AdaskoTheBeAsT" Pluciński</Authors>
+    <Copyright>Copyright (c) 2026 Adam "AdaskoTheBeAsT" Pluciński</Copyright>
+    <PackageProjectUrl>https://github.com/AdaskoTheBeAsT/AdaskoTheBeAsT.FileTransfer</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/AdaskoTheBeAsT/AdaskoTheBeAsT.FileTransfer</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+
+    <!-- Build hygiene and separate symbol packaging shared across packages. -->
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);1591</NoWarn>
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
+    <EmbedUntrackedSources>true</EmbedUntrackedSources>
+    <EnablePackageValidation>true</EnablePackageValidation>
+
+    <!-- Standard SPDX license + README packed from the repo root by every package. -->
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+  </PropertyGroup>
+
+  <!--
+    Load PackageReleaseNotes from the single repository CHANGELOG.md so all
+    packages use the same release notes. Uses MSBuild's property functions
+    so no custom task is required; if the file is missing the property silently
+    stays empty and the build still succeeds.
+
+    Prefers the "## $(Version)" section when present, falling back to the most
+    recent non-Unreleased "## ..." section (or the first "## ..." section) so
+    NuGet metadata stays concise and does not accidentally ship "## Unreleased".
+  -->
+  <PropertyGroup>
+    <_ChangelogPath>$([MSBuild]::NormalizePath('$(MSBuildThisFileDirectory)', '..', 'CHANGELOG.md'))</_ChangelogPath>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(PackageReleaseNotes)' == '' AND Exists('$(_ChangelogPath)')">
+    <_VersionHeadingPattern>(?ms)^## $([System.Text.RegularExpressions.Regex]::Escape('$(Version)'))(?:\s|$).*?(?=^## |\z)</_VersionHeadingPattern>
+    <PackageReleaseNotes>$([System.Text.RegularExpressions.Regex]::Match($([System.IO.File]::ReadAllText('$(_ChangelogPath)')), '$(_VersionHeadingPattern)').Value.Trim())</PackageReleaseNotes>
+    <PackageReleaseNotes Condition="'$(PackageReleaseNotes)' == ''">$([System.Text.RegularExpressions.Regex]::Match($([System.IO.File]::ReadAllText('$(_ChangelogPath)')), '(?ms)^## (?!Unreleased(?:\s|$)).*?(?=^## |\z)').Value.Trim())</PackageReleaseNotes>
+    <PackageReleaseNotes Condition="'$(PackageReleaseNotes)' == ''">$([System.Text.RegularExpressions.Regex]::Match($([System.IO.File]::ReadAllText('$(_ChangelogPath)')), '(?ms)^## .*?(?=^## |\z)').Value.Trim())</PackageReleaseNotes>
+  </PropertyGroup>
+
+  <!-- Flip CI build flag automatically on Azure Pipelines / GitHub Actions. -->
+  <PropertyGroup Condition="'$(TF_BUILD)' == 'true' OR '$(GITHUB_ACTIONS)' == 'true'">
+    <ContinuousIntegrationBuild>true</ContinuousIntegrationBuild>
+  </PropertyGroup>
+
+  <!-- Pack README from the repo root so every package ships it without cluttering Solution Explorer. -->
+  <ItemGroup>
+    <None Include="$(MSBuildThisFileDirectory)../README.md" Pack="true" PackagePath="/" Visible="false" />
+  </ItemGroup>
+
+</Project>

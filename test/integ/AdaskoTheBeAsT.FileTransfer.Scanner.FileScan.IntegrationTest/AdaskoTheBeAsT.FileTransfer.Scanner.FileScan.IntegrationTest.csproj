@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <Compile Include="../Shared/DockerAvailability.cs" Link="DockerAvailability.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Testcontainers" />
+    <PackageReference Include="WireMock.Net" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../../src/AdaskoTheBeAsT.FileTransfer.Detector.Libmagic/AdaskoTheBeAsT.FileTransfer.Detector.Libmagic.csproj" />
+    <ProjectReference Include="../../../src/AdaskoTheBeAsT.FileTransfer.Detector.ManagedCodeMimeTypes/AdaskoTheBeAsT.FileTransfer.Detector.ManagedCodeMimeTypes.csproj" />
+    <ProjectReference Include="../../../src/AdaskoTheBeAsT.FileTransfer.Scanner.FileScan/AdaskoTheBeAsT.FileTransfer.Scanner.FileScan.csproj" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(UseLocalFileScanProjects)' == 'true'">
+    <ProjectReference Include="$(AdaskoFileScanRepoRoot)src\AdaskoTheBeAsT.FileScan.Engine.ClamAV\AdaskoTheBeAsT.FileScan.Engine.ClamAV.csproj" />
+    <ProjectReference Include="$(AdaskoFileScanRepoRoot)src\AdaskoTheBeAsT.FileScan.Engine.Composite\AdaskoTheBeAsT.FileScan.Engine.Composite.csproj" />
+    <ProjectReference Include="$(AdaskoFileScanRepoRoot)src\AdaskoTheBeAsT.FileScan.Engine.YaraX.Remote\AdaskoTheBeAsT.FileScan.Engine.YaraX.Remote.csproj" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(UseLocalFileScanProjects)' != 'true'">
+    <PackageReference Include="AdaskoTheBeAsT.FileScan.Engine.ClamAV" />
+    <PackageReference Include="AdaskoTheBeAsT.FileScan.Engine.Composite" />
+    <PackageReference Include="AdaskoTheBeAsT.FileScan.Engine.YaraX.Remote" />
+  </ItemGroup>
+</Project>

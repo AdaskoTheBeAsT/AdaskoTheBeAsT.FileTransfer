@@ -1,0 +1,38 @@
+{
+  "name": "uploads-frontend",
+  "private": true,
+  "workspaces": [
+    "libs/client",
+    "libs/react"
+  ],
+  "engines": {
+    "node": "^24.15.0 || >=26.0.0"
+  },
+  "scripts": {
+    "build": "nx run-many -t build",
+    "test": "nx run upload-client:test",
+    "start:angular": "nx serve angular-demo",
+    "start:react": "nx serve react-demo"
+  },
+  "dependencies": {
+    "@angular/common": "22.3.2",
+    "@angular/core": "22.3.2",
+    "@angular/platform-browser": "22.3.2",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "rxjs": "7.8.2",
+    "tslib": "2.9.1"
+  },
+  "devDependencies": {
+    "@angular/build": "22.3.0",
+    "@angular/compiler": "22.3.2",
+    "@angular/compiler-cli": "22.3.2",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.1",
+    "ng-packagr": "22.3.0",
+    "nx": "24.1.1",
+    "typescript": "~6.0.3",
+    "vite": "8.4.1"
+  }
+}

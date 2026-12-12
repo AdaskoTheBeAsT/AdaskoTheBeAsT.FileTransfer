@@ -1,0 +1,5 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../../../src/AdaskoTheBeAsT.FileTransfer.Detector.Libmagic/AdaskoTheBeAsT.FileTransfer.Detector.Libmagic.csproj" />
+  </ItemGroup>
+</Project>

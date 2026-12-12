@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Description>Fluent dependency injection and named registrations for AdaskoTheBeAsT.FileTransfer pipelines, staging, sources, and storage targets.</Description>
+    <PackageTags>FileTransfer;Uploads;DependencyInjection;KeyedServices</PackageTags>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(TargetFramework)' == 'net10.0'">
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(TargetFramework)' == 'net11.0'">
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../AdaskoTheBeAsT.FileTransfer/AdaskoTheBeAsT.FileTransfer.csproj" />
+  </ItemGroup>
+</Project>

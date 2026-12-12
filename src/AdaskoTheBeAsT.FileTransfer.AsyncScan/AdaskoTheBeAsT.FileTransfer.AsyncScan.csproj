@@ -1,0 +1,42 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Description>Mode 2B cloud async scan/verdict pipeline, HMAC webhook endpoint, Layer 0 messaging bridge, Mode 3 storage event trigger, and domain event publisher for AdaskoTheBeAsT.FileTransfer.</Description>
+    <PackageTags>FileTransfer;Uploads;AsyncScan;FileScan;Messaging;Webhook;Cloud;Security</PackageTags>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(UseLocalStorageProjects)' == 'true'">
+    <ProjectReference Include="$(AdaskoStorageRepoRoot)src\AdaskoTheBeAsT.Storage.Abstractions\AdaskoTheBeAsT.Storage.Abstractions.csproj" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(UseLocalStorageProjects)' != 'true'">
+    <PackageReference Include="AdaskoTheBeAsT.Storage.Abstractions" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(UseLocalMessagingProjects)' == 'true'">
+    <ProjectReference Include="$(AdaskoMessagingRepoRoot)src\AdaskoTheBeAsT.Messaging.Abstractions\AdaskoTheBeAsT.Messaging.Abstractions.csproj" />
+    <ProjectReference Include="$(AdaskoMessagingRepoRoot)src\AdaskoTheBeAsT.Messaging.Webhook\AdaskoTheBeAsT.Messaging.Webhook.csproj" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(UseLocalMessagingProjects)' != 'true'">
+    <PackageReference Include="AdaskoTheBeAsT.Messaging.Abstractions" />
+    <PackageReference Include="AdaskoTheBeAsT.Messaging.Webhook" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(UseLocalFileScanProjects)' == 'true'">
+    <ProjectReference Include="$(AdaskoFileScanRepoRoot)src\AdaskoTheBeAsT.FileScan.Contracts\AdaskoTheBeAsT.FileScan.Contracts.csproj" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(UseLocalFileScanProjects)' != 'true'">
+    <PackageReference Include="AdaskoTheBeAsT.FileScan.Contracts" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../AdaskoTheBeAsT.FileTransfer.AspNetCore/AdaskoTheBeAsT.FileTransfer.AspNetCore.csproj" />
+    <ProjectReference Include="../AdaskoTheBeAsT.FileTransfer.DependencyInjection/AdaskoTheBeAsT.FileTransfer.DependencyInjection.csproj" />
+    <ProjectReference Include="../AdaskoTheBeAsT.FileTransfer/AdaskoTheBeAsT.FileTransfer.csproj" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Description>AdaskoTheBeAsT FileTransfer ecosystem, core contracts, staged validation pipeline, and local storage.</Description>
+    <PackageTags>FileTransfer;Uploads;Downloads;Validation;Staging;Storage</PackageTags>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(UseLocalStorageProjects)' == 'true'">
+    <ProjectReference Include="$(AdaskoStorageRepoRoot)src\AdaskoTheBeAsT.Storage.Abstractions\AdaskoTheBeAsT.Storage.Abstractions.csproj" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(UseLocalStorageProjects)' != 'true'">
+    <PackageReference Include="AdaskoTheBeAsT.Storage.Abstractions" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="../Shared/ProviderDownload.cs" Link="Internal/ProviderDownload.cs" />
+  </ItemGroup>
+</Project>

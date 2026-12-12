@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Description>HotChocolate GraphQL Upload scalar source for AdaskoTheBeAsT.FileTransfer.</Description>
+    <PackageTags>FileTransfer;Uploads;Source;GraphQL;HotChocolate;AspNetCore</PackageTags>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="HotChocolate.AspNetCore" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../AdaskoTheBeAsT.FileTransfer.DependencyInjection/AdaskoTheBeAsT.FileTransfer.DependencyInjection.csproj" />
+    <ProjectReference Include="../AdaskoTheBeAsT.FileTransfer/AdaskoTheBeAsT.FileTransfer.csproj" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.TestHost" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../../../src/AdaskoTheBeAsT.FileTransfer.Source.HotChocolate/AdaskoTheBeAsT.FileTransfer.Source.HotChocolate.csproj" />
+  </ItemGroup>
+</Project>

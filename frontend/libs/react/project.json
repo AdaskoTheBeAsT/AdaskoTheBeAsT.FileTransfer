@@ -1,0 +1,11 @@
+{
+  "name": "react-upload",
+  "projectType": "library",
+  "implicitDependencies": ["upload-client"],
+  "targets": {
+    "build": {
+      "command": "tsc -p libs/react/tsconfig.lib.json",
+      "outputs": ["{projectRoot}/dist"]
+    }
+  }
+}

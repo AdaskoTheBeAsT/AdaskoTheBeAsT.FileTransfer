@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Description>Unified Layer 2 AdaskoTheBeAsT.FileScan malware scanner adapter for AdaskoTheBeAsT.FileTransfer supporting both in-process IScanEngine (ClamAV, YARA-X, YARA-X Remote, Composite) and remote FileScan.WebApi HTTP clients.</Description>
+    <PackageTags>FileTransfer;Uploads;Scanner;FileScan;ClamAV;YaraX;Antivirus;Malware</PackageTags>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(UseLocalFileScanProjects)' == 'true'">
+    <ProjectReference Include="$(AdaskoFileScanRepoRoot)src\AdaskoTheBeAsT.FileScan.Abstractions\AdaskoTheBeAsT.FileScan.Abstractions.csproj" />
+    <ProjectReference Include="$(AdaskoFileScanRepoRoot)src\AdaskoTheBeAsT.FileScan.Client.Http\AdaskoTheBeAsT.FileScan.Client.Http.csproj" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(UseLocalFileScanProjects)' != 'true'">
+    <PackageReference Include="AdaskoTheBeAsT.FileScan.Abstractions" />
+    <PackageReference Include="AdaskoTheBeAsT.FileScan.Client.Http" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(TargetFramework)' == 'net10.0'">
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(TargetFramework)' == 'net11.0'">
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../AdaskoTheBeAsT.FileTransfer.DependencyInjection/AdaskoTheBeAsT.FileTransfer.DependencyInjection.csproj" />
+    <ProjectReference Include="../AdaskoTheBeAsT.FileTransfer/AdaskoTheBeAsT.FileTransfer.csproj" />
+  </ItemGroup>
+</Project>

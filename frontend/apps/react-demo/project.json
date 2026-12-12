@@ -1,0 +1,15 @@
+{
+  "name": "react-demo",
+  "projectType": "application",
+  "implicitDependencies": ["react-upload"],
+  "targets": {
+    "build": {
+      "command": "tsc --noEmit -p apps/react-demo/tsconfig.app.json && vite build apps/react-demo",
+      "outputs": ["{workspaceRoot}/dist/react-demo"]
+    },
+    "serve": {
+      "command": "vite apps/react-demo",
+      "continuous": true
+    }
+  }
+}

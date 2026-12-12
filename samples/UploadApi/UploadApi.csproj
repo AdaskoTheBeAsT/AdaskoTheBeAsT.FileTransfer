@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+    <WarnOnPackingNonPackableProject>false</WarnOnPackingNonPackableProject>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="NetEscapades.AspNetCore.SecurityHeaders" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/AdaskoTheBeAsT.FileTransfer.AspNetCore/AdaskoTheBeAsT.FileTransfer.AspNetCore.csproj" />
+    <ProjectReference Include="../../src/AdaskoTheBeAsT.FileTransfer.DependencyInjection/AdaskoTheBeAsT.FileTransfer.DependencyInjection.csproj" />
+    <ProjectReference Include="../../src/AdaskoTheBeAsT.FileTransfer.Detector.Libmagic/AdaskoTheBeAsT.FileTransfer.Detector.Libmagic.csproj" />
+    <ProjectReference Include="../../src/AdaskoTheBeAsT.FileTransfer.Scanner.FileScan/AdaskoTheBeAsT.FileTransfer.Scanner.FileScan.csproj" />
+    <ProjectReference Include="../../src/AdaskoTheBeAsT.FileTransfer.Source.Multipart/AdaskoTheBeAsT.FileTransfer.Source.Multipart.csproj" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(UseLocalFileScanProjects)' == 'true'">
+    <ProjectReference Include="$(AdaskoFileScanRepoRoot)src\AdaskoTheBeAsT.FileScan.Engine.ClamAV\AdaskoTheBeAsT.FileScan.Engine.ClamAV.csproj" />
+    <ProjectReference Include="$(AdaskoFileScanRepoRoot)src\AdaskoTheBeAsT.FileScan.Engine.Composite\AdaskoTheBeAsT.FileScan.Engine.Composite.csproj" />
+    <ProjectReference Include="$(AdaskoFileScanRepoRoot)src\AdaskoTheBeAsT.FileScan.Engine.YaraX.Remote\AdaskoTheBeAsT.FileScan.Engine.YaraX.Remote.csproj" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(UseLocalFileScanProjects)' != 'true'">
+    <PackageReference Include="AdaskoTheBeAsT.FileScan.Engine.ClamAV" />
+    <PackageReference Include="AdaskoTheBeAsT.FileScan.Engine.Composite" />
+    <PackageReference Include="AdaskoTheBeAsT.FileScan.Engine.YaraX.Remote" />
+  </ItemGroup>
+</Project>

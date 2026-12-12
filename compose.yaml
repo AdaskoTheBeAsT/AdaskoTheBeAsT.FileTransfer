@@ -1,0 +1,108 @@
+services:
+  api:
+    build:
+      context: .
+      dockerfile: samples/UploadApi/Dockerfile
+    ports:
+      - "127.0.0.1:53921:8080"
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      HOME: /tmp
+      Uploads__ClamAvHost: clamd
+      Uploads__YaraXUrl: http://yarax:8080
+      Uploads__StagingDirectory: /staging
+    volumes:
+      - uploads:/uploads
+      - staging:/staging
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      clamd:
+        condition: service_healthy
+      yarax:
+        condition: service_started
+
+  clamd:
+    image: clamav/clamav:1.4
+    volumes:
+      - signatures:/var/lib/clamav
+      - staging:/staging:ro
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "clamdcheck.sh"]
+      interval: 10s
+      timeout: 5s
+      retries: 18
+      start_period: 90s
+
+  yarax:
+    image: adaskothebeast/yarax-webapi:chiseled
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      HOME: /tmp
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /app/temp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+  filescan-webapi:
+    profiles: ["sidecar", "async-composite"]
+    image: adaskothebeast/filescan-webapi:chiseled
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      HOME: /tmp
+      Storage__FileSystem__Stores__0__StoreName: staging
+      Storage__FileSystem__Stores__0__RootDirectory: /staging
+      Storage__FileSystem__Stores__0__AllowDirectLocalPath: "true"
+      ClamAv__Host: clamd
+      ClamAv__LocalMount__Enabled: "true"
+      ClamAv__LocalMount__LocalRootDirectory: /staging
+      ClamAv__LocalMount__DaemonRootDirectory: /staging
+    volumes:
+      - staging:/staging:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /app/temp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      clamd:
+        condition: service_healthy
+
+  filescan-worker:
+    profiles: ["async-composite", "async-split"]
+    image: adaskothebeast/filescan-worker:chiseled
+    environment:
+      HOME: /tmp
+      ClamAv__Host: clamd
+    volumes:
+      - uploads:/uploads:ro
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /app/temp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      clamd:
+        condition: service_healthy
+
+volumes:
+  uploads:
+  staging:
+  signatures:

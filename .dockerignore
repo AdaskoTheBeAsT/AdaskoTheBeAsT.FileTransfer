@@ -1,0 +1,17 @@
+**
+!Directory.Build.props
+!Directory.Packages.props
+!Directory.Build.targets
+!DeterministicBuild.targets
+!CHANGELOG.md
+!global.json
+!README.md
+!LICENSE
+!src/
+!src/**
+!samples/
+!samples/UploadApi/
+!samples/UploadApi/**
+**/bin/
+**/obj/
+**/sample-data/

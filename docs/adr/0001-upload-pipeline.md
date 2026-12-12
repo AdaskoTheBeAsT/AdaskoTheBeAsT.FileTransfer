@@ -1,0 +1,7 @@
+# 0001: Stage once and scan before publishing
+
+Both upload front ends write into a private workspace. The coordinator checks MIME, scans the full file and then passes the same staged bytes to the chosen backend. This supplies an exact length for SharePoint and prevents Azure Blob or any other backend from receiving rejected content. The coordinator does not write any file from a batch until every file has passed validation. Final writes are not a distributed transaction.
+
+Use the scanner interface to keep deployment and protocol details out of the coordinator. [nClam 9.0.0](https://www.nuget.org/packages/nClam/9.0.0) is widely used, but the [upstream client source](https://github.com/tekmaven/nClam/blob/master/nClam/ClamClient.cs) inspected during this decision counts streamed bytes in an inferred `int`, reads the reply to EOF without a cancellation token, and the [result parser](https://github.com/tekmaven/nClam/blob/master/nClam/ClamScanResult.cs) classifies a result by its suffix. The ecosystem uses [the documented `INSTREAM` protocol](https://docs.clamav.net/manual/Usage/ClamdProtocol.html#instream) directly so it can enforce 64-bit accounting, bounded replies, strict framing, and cancellation over all network operations.
+
+The application ceiling is 2 GiB per file. The deployed scanner cap may be lower. Validate the exact boundary against the scanner version and configuration, not just against a protocol simulation.

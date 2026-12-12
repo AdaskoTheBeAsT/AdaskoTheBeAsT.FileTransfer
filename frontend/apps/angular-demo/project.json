@@ -1,0 +1,29 @@
+{
+  "name": "angular-demo",
+  "projectType": "application",
+  "implicitDependencies": ["angular-upload"],
+  "targets": {
+    "build": {
+      "executor": "@angular/build:application",
+      "outputs": ["{workspaceRoot}/dist/angular-demo"],
+      "options": {
+        "outputPath": "dist/angular-demo",
+        "index": "apps/angular-demo/index.html",
+        "browser": "apps/angular-demo/src/main.ts",
+        "tsConfig": "apps/angular-demo/tsconfig.app.json",
+        "styles": ["demo.css"],
+        "optimization": true
+      }
+    },
+    "serve": {
+      "executor": "@angular/build:dev-server",
+      "continuous": true,
+      "options": {
+        "buildTarget": "angular-demo:build",
+        "host": "127.0.0.1",
+        "port": 4200,
+        "proxyConfig": "apps/angular-demo/proxy.json"
+      }
+    }
+  }
+}

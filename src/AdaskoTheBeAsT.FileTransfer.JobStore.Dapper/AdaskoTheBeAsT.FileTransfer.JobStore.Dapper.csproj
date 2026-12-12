@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Description>Durable multi-pod Dapper implementation of IUploadJobStore with optimistic concurrency CAS and pluggable SQL dialects (SQLite, SQL Server, PostgreSQL, MySQL, Oracle) for AdaskoTheBeAsT.FileTransfer.</Description>
+    <PackageTags>FileTransfer;Uploads;JobStore;Dapper;SQL;SQLite;SqlServer;PostgreSQL;MySQL;Oracle;AsyncScan</PackageTags>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Dapper" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../AdaskoTheBeAsT.FileTransfer/AdaskoTheBeAsT.FileTransfer.csproj" />
+  </ItemGroup>
+</Project>
