@@ -13,21 +13,48 @@
 ```powershell
 dotnet add package AdaskoTheBeAsT.FileTransfer.AspNetCore --version 1.0.0
 dotnet add package AdaskoTheBeAsT.FileTransfer.DependencyInjection --version 1.0.0
+# Plus any Layer 0 storage backend(s) you use (local disk is built into core):
+dotnet add package AdaskoTheBeAsT.Storage.AzureBlob --version 1.0.0
 ```
 
 ## 🧩 Step 1: Register Upload & Download Targets (Shared or Split!)
 
 ```csharp
+using AdaskoTheBeAsT.FileTransfer.AspNetCore;
+using AdaskoTheBeAsT.FileTransfer.DependencyInjection;
+using AdaskoTheBeAsT.Storage.AzureBlob;
+using Azure.Identity;
+
 builder.Services.AddAuthorizationBuilder()
     .AddPolicy("read-uploads", policy => policy.RequireClaim("permission", "files.read"));
 
+var credential = new DefaultAzureCredential();
+
+builder.Services.AddStorageAzureBlob(o =>
+{
+    o.StoreName = "blobs";
+    o.ServiceUri = "https://myaccount.blob.core.windows.net";
+    o.ContainerName = "uploads";
+    o.Prefix = "incoming/";
+    o.Credential = credential;
+});
+
+builder.Services.AddStorageAzureBlob(o =>
+{
+    o.StoreName = "archive-read";
+    o.ServiceUri = "https://myreplica.blob.core.windows.net";
+    o.ContainerName = "uploads";
+    o.Prefix = "incoming/";
+    o.Credential = credential;
+});
+
 builder.Services.AddFileTransfer(ft => ft
     .AddAspNetCoreEndpoints()
-    // Option A: Register both upload & download under one name
-    .AddAzureBlobTarget("blobs", primaryContainer, prefix: "incoming/")
+    // Option A: Bridge both upload & download under one target name
+    .AddNamedStorageTarget("blobs")
     // Option B: Separate write-only ingest and read-only replica
-    .AddAzureBlobUploadTarget("ingest", primaryContainer, prefix: "incoming/")
-    .AddAzureBlobDownloadTarget("archive-read", replicaContainer, prefix: "incoming/"));
+    .AddNamedStorageTarget("ingest", storeName: "blobs", enableUpload: true, enableDownload: false)
+    .AddNamedStorageTarget("archive-read", enableUpload: false, enableDownload: true));
 ```
 
 ## 🔐 Step 2: Map `MapFileDownload` with Mandatory `ResolveFileAsync`

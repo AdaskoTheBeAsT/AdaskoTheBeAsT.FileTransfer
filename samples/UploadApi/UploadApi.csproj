@@ -5,7 +5,7 @@
     <WarnOnPackingNonPackableProject>false</WarnOnPackingNonPackableProject>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="NetEscapades.AspNetCore.SecurityHeaders" />
+    <PackageReference Include="NetEscapades.AspNetCore.SecurityHeaders" Version="1.3.1" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../../src/AdaskoTheBeAsT.FileTransfer.AspNetCore/AdaskoTheBeAsT.FileTransfer.AspNetCore.csproj" />
@@ -20,8 +20,8 @@
     <ProjectReference Include="$(AdaskoFileScanRepoRoot)src\AdaskoTheBeAsT.FileScan.Engine.YaraX.Remote\AdaskoTheBeAsT.FileScan.Engine.YaraX.Remote.csproj" />
   </ItemGroup>
   <ItemGroup Condition="'$(UseLocalFileScanProjects)' != 'true'">
-    <PackageReference Include="AdaskoTheBeAsT.FileScan.Engine.ClamAV" />
-    <PackageReference Include="AdaskoTheBeAsT.FileScan.Engine.Composite" />
-    <PackageReference Include="AdaskoTheBeAsT.FileScan.Engine.YaraX.Remote" />
+    <PackageReference Include="AdaskoTheBeAsT.FileScan.Engine.ClamAV" Version="$(AdaskoFileScanPackageVersion)" />
+    <PackageReference Include="AdaskoTheBeAsT.FileScan.Engine.Composite" Version="$(AdaskoFileScanPackageVersion)" />
+    <PackageReference Include="AdaskoTheBeAsT.FileScan.Engine.YaraX.Remote" Version="$(AdaskoFileScanPackageVersion)" />
   </ItemGroup>
 </Project>

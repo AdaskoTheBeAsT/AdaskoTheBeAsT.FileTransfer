@@ -11,12 +11,12 @@
 
 ## 📦 Packages needed
 
-Built straight into core + DI — just add the `Storage.*` packages for your member targets:
+Built straight into core + DI — just add the Layer 0 `AdaskoTheBeAsT.Storage.*` packages for your member targets:
 
 ```powershell
 dotnet add package AdaskoTheBeAsT.FileTransfer.DependencyInjection --version 1.0.0
-dotnet add package AdaskoTheBeAsT.FileTransfer.Storage.AzureBlob --version 1.0.0
-dotnet add package AdaskoTheBeAsT.FileTransfer.Storage.S3 --version 1.0.0
+dotnet add package AdaskoTheBeAsT.Storage.AzureBlob --version 1.0.0
+dotnet add package AdaskoTheBeAsT.Storage.AwsS3 --version 1.0.0
 ```
 
 ## 🧭 Architecture Flow
@@ -38,12 +38,30 @@ flowchart LR
 ```csharp
 using AdaskoTheBeAsT.FileTransfer;
 using AdaskoTheBeAsT.FileTransfer.DependencyInjection;
-using AdaskoTheBeAsT.FileTransfer.Storage.AzureBlob;
-using AdaskoTheBeAsT.FileTransfer.Storage.S3;
+using AdaskoTheBeAsT.Storage.AwsS3;
+using AdaskoTheBeAsT.Storage.AzureBlob;
+using Azure.Identity;
+
+builder.Services.AddStorageAzureBlob(o =>
+{
+    o.StoreName = "azure-eu";
+    o.ServiceUri = "https://euaccount.blob.core.windows.net";
+    o.ContainerName = "uploads";
+    o.Prefix = "uploads/";
+    o.Credential = new DefaultAzureCredential();
+});
+
+builder.Services.AddStorageAwsS3(o =>
+{
+    o.StoreName = "s3-us";
+    o.BucketName = "dr-uploads";
+    o.Prefix = "uploads/";
+    o.Region = "us-east-1";
+});
 
 builder.Services.AddFileTransfer(ft => ft
-    .AddAzureBlobTarget("azure-eu", euContainer, prefix: "uploads/")
-    .AddS3Target("s3-us", bucket: "dr-uploads", prefix: "uploads/")
+    .AddNamedStorageTarget("azure-eu")
+    .AddNamedStorageTarget("s3-us")
     .AddCompositeTarget("multi-cloud", c => c
         .AddTarget("azure-eu", isPrimary: true)
         .AddTarget("s3-us")

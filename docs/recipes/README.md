@@ -23,16 +23,18 @@ Looking for the *"why"* behind the design? Check out the [🏛️ Architecture D
 | --- | --- | --- |
 | 🔬 [Multi-Layer MIME Detection & Extension Validation](mime-detection-and-extension-validation.md) | Combine native `libmagic` and pure-managed detectors in parallel with 3-field MIME/extension checks | `Detector.Libmagic`, `Detector.FileSignatures`, `Detector.ManagedCodeMimeTypes` |
 | 🦠 [Dual-Engine Malware Scanning (ClamAV + YARA-X)](malware-scanning-clamav-yarax.md) | Run `clamd` and YARA-X in-process or remotely via `Scanner.FileScan` with fail-closed limits and Docker Compose | `Scanner.FileScan`, `FileScan.Engine.*` |
-| ⚡ [Async Scanning (Mode 2A/2B), Direct-to-Cloud (Mode 3) & Hybrid Routing](async-scanning-and-direct-uploads.md) | Decoupled `202 Accepted` workers, `FileScan.Worker` messaging + HMAC webhooks, presigned direct uploads & domain events | `AspNetCore`, `AsyncScan`, `Scanner.FileScan` |
+| ⚡ [Async Scanning (Mode 2A/2B), Direct-to-Cloud (Mode 3) & Hybrid Routing](async-scanning-and-direct-uploads.md) | Decoupled `202 Accepted` workers, durable Dapper multi-pod job store, `FileScan.Worker` messaging + HMAC webhooks, presigned direct uploads & domain events | `AspNetCore`, `AsyncScan`, `JobStore.Dapper`, `Scanner.FileScan` |
 
 ### 🗄️ Storage Targets & Multi-Storage High Availability
 
+Cloud, drive, protocol, and artifact-registry storage targets live in the companion Layer 0 **`AdaskoTheBeAsT.Storage.*`** NuGet packages and plug into `AddFileTransfer(...)` via `AddNamedStorageTarget` / `AddStorageTarget`:
+
 | Recipe | What you'll build | Key packages |
 | --- | --- | --- |
-| ☁️ [Cloud Object Storage (Azure Blob, S3 / R2 / MinIO, GCS)](cloud-object-storage.md) | Create-only uploads, ETag/generation rollback, and streaming downloads on cloud object stores | `Storage.AzureBlob`, `Storage.S3`, `Storage.GoogleCloud` |
-| 📂 [Cloud Drives (SharePoint, OneDrive, Google Drive, Dropbox, Box)](cloud-drives-and-collaboration.md) | Microsoft Graph, Google Drive, Dropbox, and Box integrations with redirect-safe OAuth | `Storage.SharePoint`, `Storage.OneDrive`, `Storage.GoogleDrive`, `Storage.Dropbox`, `Storage.Box` |
-| 🔌 [Enterprise Protocols & Shares (SFTP, FTPS, SMB2/3, WebDAV, Azure Files)](enterprise-protocols-and-shares.md) | Pinned host keys, explicit TLS, container-native SMB3 (no OS mount), WebDAV, and Azure Files | `Storage.Sftp`, `Storage.Ftp`, `Storage.Smb`, `Storage.WebDav`, `Storage.AzureFiles` |
-| 📦 [Artifact Registries (JFrog Artifactory & NuGet v3 Feeds)](artifact-registries-artifactory-nuget.md) | Deploy with SHA-256 & matrix properties to Artifactory, or push native/wrapped packages to NuGet v3 | `Storage.Artifactory`, `Storage.NuGet` |
+| ☁️ [Cloud Object Storage (Azure Blob, S3 / R2 / MinIO, GCS)](cloud-object-storage.md) | Create-only uploads, ETag/generation rollback, and streaming downloads on cloud object stores | `AdaskoTheBeAsT.Storage.AzureBlob`, `AwsS3`, `GoogleCloud` |
+| 📂 [Cloud Drives (SharePoint, OneDrive, Google Drive, Dropbox, Box)](cloud-drives-and-collaboration.md) | Microsoft Graph, Google Drive, Dropbox, and Box integrations with redirect-safe OAuth | `AdaskoTheBeAsT.Storage.SharePoint`, `OneDrive`, `GoogleDrive`, `Dropbox`, `Box` |
+| 🔌 [Enterprise Protocols & Shares (SFTP, FTPS, SMB2/3, WebDAV, Azure Files)](enterprise-protocols-and-shares.md) | Pinned host keys, explicit TLS, container-native SMB3 (no OS mount), WebDAV, and Azure Files | `AdaskoTheBeAsT.Storage.Sftp`, `Ftp`, `Smb`, `WebDav`, `AzureFiles` |
+| 📦 [Artifact Registries (JFrog Artifactory & NuGet v3 Feeds)](artifact-registries-artifactory-nuget.md) | Deploy with SHA-256 & matrix properties to Artifactory, or push native/wrapped packages to NuGet v3 | `AdaskoTheBeAsT.Storage.Artifactory`, `NuGet` |
 | 🔀 [Multi-Storage Fan-Out, Write Policies & Failover Downloads](multi-storage-fanout-and-failover.md) | Parallel multi-store replication (`AllMustSucceed`, `PrimaryRequired`, `Quorum`), per-store + avg progress, and download failover | `AdaskoTheBeAsT.FileTransfer`, `DependencyInjection` |
 
 ### 🌊 Downloads, Live UX & Engineering Patterns
@@ -48,7 +50,7 @@ Looking for the *"why"* behind the design? Check out the [🏛️ Architecture D
 ## 💡 Conventions Used Across Recipes
 
 - 🔐 **Zero-trust defaults**: Every recipe treats client filenames and `Content-Type` headers as untrusted input. Storage targets write under server-generated keys only after MIME and malware checks succeed.
-- 🎯 **Split upload & download naming**: `Add*Target("name", ...)` registers both `IUploadStorage` and `IDownloadStorage`. Use `Add*UploadTarget` or `Add*DownloadTarget` whenever you want write-only dropboxes or read-only replicas.
-- ⚙️ **Local package feed**: To test packages built straight from this repo, run `dotnet pack AdaskoTheBeAsT.FileTransfer.slnx -c Release -o artifacts` and add `./artifacts` as a local NuGet source.
+- 🎯 **Split upload & download naming**: Built-in disk targets expose `AddDirectoryTarget`, `AddDirectoryUploadTarget`, and `AddDirectoryDownloadTarget`. For Layer 0 `AdaskoTheBeAsT.Storage.*` providers, register the store with `builder.Services.AddStorage*` and bridge it with `AddNamedStorageTarget(name, enableUpload: ..., enableDownload: ...)` (or `AddStorageWriteTarget` / `AddStorageReadTarget`) whenever you want write-only dropboxes or read-only replicas.
+- ⚙️ **Local package feed**: To test the 13 packages built straight from this repo against NuGet.org dependencies, run `dotnet pack AdaskoTheBeAsT.FileTransfer.slnx -c Release -o artifacts -p:UseLocalStorageProjects=false -p:UseLocalMessagingProjects=false -p:UseLocalFileScanProjects=false` and add `./artifacts` as a local NuGet source.
 
 [⬅️ Back to README](../../README.md) · [🏛️ Read the ADRs](../adr/README.md)

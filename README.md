@@ -2,9 +2,9 @@
 
 **One modular, security-first file transfer pipeline for .NET 10 and .NET 11.**
 
-Compose named upload **sources** (`IFormFile`, streaming multipart, native Tus 1.0.0 resumable uploads, gRPC streaming, HotChocolate GraphQL `Upload`, or custom sources), named validation **pipelines** (private staging, single or parallel content-based MIME verification returning MIME type, canonical extension, and extension-match status via `Detector.Libmagic`, `Detector.FileSignatures`, or `Detector.ManagedCodeMimeTypes`, and single or multi-engine malware scanning via `Scanner.FileScan` supporting both in-process `IScanEngine` (ClamAV, YARA-X, YARA-X Remote, Composite) and remote `FileScan.WebApi`), and split named storage **targets** for both staged uploads (`IUploadStorage`) and zero-buffering streaming downloads (`IDownloadStorage`) across local/mounted disk, Azure Blob, SharePoint, OneDrive, S3/R2/MinIO, SFTP, FTPS/FTP, direct SMB2/SMB3, WebDAV, Azure Files, Google Cloud Storage, Google Drive, Dropbox, Box, JFrog Artifactory, and NuGet v3 feeds, as well as sequential or parallel composite multi-storage targets with per-store and aggregated-average progress and optional failover downloads. Every upload flows through the exact same zero-trust staged validation pipeline, and every download streams directly from storage with byte-range, ETag, and HTTP/gRPC security headers.
+Compose named upload **sources** (`IFormFile`, streaming multipart, native Tus 1.0.0 resumable uploads, gRPC streaming, HotChocolate GraphQL `Upload`, or custom sources), named validation **pipelines** (private staging, single or parallel content-based MIME verification returning MIME type, canonical extension, and extension-match status via `Detector.Libmagic`, `Detector.FileSignatures`, or `Detector.ManagedCodeMimeTypes`, and single or multi-engine malware scanning via `Scanner.FileScan` supporting both in-process `IScanEngine` (ClamAV, YARA-X, YARA-X Remote, Composite) and remote `FileScan.WebApi`), **synchronous, async (Mode 2A/2B), direct-to-cloud (Mode 3), and hybrid upload workflows** with durable multi-pod job persistence (`JobStore.Dapper`) and messaging/webhook verdict pipelines (`AsyncScan`), and split named storage **targets** for both staged uploads (`IUploadStorage`) and zero-buffering streaming downloads (`IDownloadStorage`) across built-in local/mounted disk and all 16 Layer 0 `AdaskoTheBeAsT.Storage.*` providers (Azure Blob, SharePoint, OneDrive, AWS S3/R2/MinIO, SFTP, FTPS/FTP, direct SMB2/SMB3, WebDAV, Azure Files, Google Cloud Storage, Google Drive, Dropbox, Box, JFrog Artifactory, and NuGet v3 feeds), plus sequential or parallel composite multi-storage targets with per-store and aggregated-average progress and optional failover downloads. Every upload flows through the exact same zero-trust staged validation pipeline, and every download streams directly from storage with byte-range, ETag, and HTTP/gRPC security headers.
 
-[🍳 Recipes](docs/recipes/README.md) · [🏛️ ADRs](docs/adr/README.md) · [Architecture](#architecture-at-a-glance) · [Quick start](#quick-start) · [MIME & Scanners](#choose-mime-detectors--malware-scanners) · [Upload sources](#choose-an-upload-source) · [Storage targets](#choose-a-storage-target) · [Streaming downloads](#streaming-downloads) · [SignalR progress](#follow-progress-with-signalr) · [Deployment](#deployment-checklist) · [Tests](#build-and-test) · [Package map](#package-map)
+[🍳 Recipes](docs/recipes/README.md) · [🏛️ ADRs](docs/adr/README.md) · [Architecture](#architecture-at-a-glance) · [Quick start](#quick-start) · [MIME & Scanners](#choose-mime-detectors--malware-scanners) · [Upload sources](#choose-an-upload-source) · [Async & JobStore](#async-scanning-direct-uploads--durable-job-store) · [Storage targets](#choose-a-storage-target) · [Streaming downloads](#streaming-downloads) · [SignalR progress](#follow-progress-with-signalr) · [Deployment](#deployment-checklist) · [Tests](#build-and-test) · [Package map](#package-map)
 
 ---
 
@@ -12,12 +12,12 @@ Compose named upload **sources** (`IFormFile`, streaming multipart, native Tus 1
 
 Want a focused, copy-pasteable guide for your exact scenario — or the architectural rationale behind a design choice? Every recipe and ADR lives in `docs/`:
 
-- **🍳 [Recipe Cookbook (`docs/recipes/`)](docs/recipes/README.md)** — 14 hands-on guides:
+- **🍳 [Recipe Cookbook (`docs/recipes/`)](docs/recipes/README.md)** — 15 hands-on guides:
   - **Ingress:** [🚀 ASP.NET Core Quick Start](docs/recipes/quickstart-aspnet-core.md) · [🔁 Tus 1.0.0 Resumable](docs/recipes/tus-resumable-uploads.md) · [⚡ gRPC Streaming](docs/recipes/grpc-streaming-transfers.md) · [🔮 HotChocolate GraphQL](docs/recipes/graphql-hotchocolate-uploads.md)
-  - **Verification:** [🔬 MIME Detection & Extension Checks](docs/recipes/mime-detection-and-extension-validation.md) · [🦠 ClamAV + YARA-X Parallel Scanning](docs/recipes/malware-scanning-clamav-yarax.md)
+  - **Verification & Async:** [🔬 MIME Detection & Extension Checks](docs/recipes/mime-detection-and-extension-validation.md) · [🦠 ClamAV + YARA-X Parallel Scanning](docs/recipes/malware-scanning-clamav-yarax.md) · [⚡ Async Scanning (Mode 2A/2B), Direct-to-Cloud (Mode 3) & Hybrid Routing](docs/recipes/async-scanning-and-direct-uploads.md)
   - **Storage & HA:** [☁️ Cloud Object Storage](docs/recipes/cloud-object-storage.md) · [📂 Cloud Drives](docs/recipes/cloud-drives-and-collaboration.md) · [🔌 Enterprise Protocols & Shares](docs/recipes/enterprise-protocols-and-shares.md) · [📦 Artifactory & NuGet v3](docs/recipes/artifact-registries-artifactory-nuget.md) · [🔀 Multi-Storage Fan-Out & Failover](docs/recipes/multi-storage-fanout-and-failover.md)
   - **Downloads, UX & Testing:** [🌊 Streaming Downloads & IDOR Guard](docs/recipes/streaming-downloads-and-idor-protection.md) · [📡 SignalR, Angular & React](docs/recipes/realtime-progress-signalr-and-frontends.md) · [🧪 Non-Web Hosts, Plugins & Testing](docs/recipes/non-web-hosts-and-testing.md)
-- **🏛️ [Architecture Decision Records (`docs/adr/`)](docs/adr/README.md)** — 14 ADRs documenting every major architectural, security, packaging, multi-storage, and verification decision in the repository.
+- **🏛️ [Architecture Decision Records (`docs/adr/`)](docs/adr/README.md)** — 20 ADRs (`0001`–`0020`) documenting every major architectural, security, packaging, multi-storage, FileScan consolidation, async/direct upload, Dapper job store, and verification decision.
 - **📋 [Storage Provider Reference (`docs/storage-providers.md`)](docs/storage-providers.md)** — conditional create/rollback guarantees and live S3/R2/MinIO contract testing.
 
 ---
@@ -43,7 +43,7 @@ flowchart LR
         Auth["🔐 Auth & Policy Check"]
         Stage["📦 Private Staging<br/>(Admission Budget & Limits)"]
         Mime{"🔬 Single / Parallel MIME Detectors<br/>(Libmagic · FileSignatures · ManagedCode)"}
-        Scan{"🦠 Single / Parallel Scanners<br/>(ClamAV · YaraX — All Clean?)"}
+        Scan{"🦠 Malware Scanning via Scanner.FileScan<br/>(ClamAV · YARA-X · Composite · Remote WebApi)"}
         AllOk{"✅ Every File<br/>in Batch Valid?"}
         Reject["🚫 Reject Batch<br/>🧹 Purge Staging"]
         Auth --> Stage --> Mime
@@ -54,10 +54,10 @@ flowchart LR
         AllOk -->|"🔁 Next File"| Mime
     end
 
-    subgraph Targets["🗄️ Pluggable Storage Targets"]
+    subgraph Targets["🗄️ Storage Targets (Built-in Disk + AdaskoTheBeAsT.Storage.* Bridge)"]
         direction TB
-        T1["💾 Local & Mounted Disk<br/>(Disk · NFS · EFS · FSx · Filestore)"]
-        T2["☁️ Cloud Object Storage<br/>(Azure Blob · S3/R2/MinIO · GCS)"]
+        T1["💾 Local & Mounted Disk<br/>(Built-in Directory · FileSystem)"]
+        T2["☁️ Cloud Object Storage<br/>(Azure Blob · AWS S3/R2/MinIO · GCS)"]
         T3["📂 Cloud Drives & Libraries<br/>(SharePoint · OneDrive · GDrive · Dropbox · Box)"]
         T4["🔌 Protocols & File Shares<br/>(SFTP · FTPS/FTP · SMB2/3 · WebDAV · Azure Files)"]
         T5["📦 Artifact Registries & Composite HA<br/>(Artifactory · NuGet v3 · Parallel Multi-Storage)"]
@@ -73,9 +73,11 @@ flowchart LR
     AllOk -.->|"🚀 Storing / Completed"| Hub
 ```
 
+In addition to synchronous Mode 1 uploads (`200 OK`), the same staged pipeline and storage bridge power **Mode 2A** (in-process deferred worker returning `202 Accepted` with zero-egress server-side promotion), **Mode 2B** (distributed `FileScan.Worker` queues and HMAC webhooks via `AsyncScan` + `AdaskoTheBeAsT.Messaging.*`), **Mode 3** (direct-to-cloud presigned uploads + storage events), and **hybrid size-threshold routing**, with optional durable multi-pod job state via `JobStore.Dapper`.
+
 ### Atomic staging & best-effort rollback
 
-MIME detection, ClamAV scanning, and the storage target all read the exact same privately staged file (eliminating TOCTOU races and giving targets like SharePoint, OneDrive, and Box an exact per-file byte length even when the request has no `Content-Length`).
+MIME detection, malware scanning (`Scanner.FileScan`), and the storage target all read the exact same privately staged file (eliminating TOCTOU races and giving targets like SharePoint, OneDrive, and Box an exact per-file byte length even when the request has no `Content-Length`).
 
 ```mermaid
 flowchart TD
@@ -96,7 +98,7 @@ Staged files are cleaned up after success, rejection, or cancellation. If a late
 
 ## Quick start
 
-**1. Add the packages to an existing ASP.NET Core app.** For local development against this repository, run `dotnet pack -c Release -o artifacts` here and configure the app to restore from `artifacts/` alongside its usual NuGet feeds. The local disk target is already included in core.
+**1. Add the packages to an existing ASP.NET Core app.** The local disk target is already included in core; cloud/protocol storage targets come from `AdaskoTheBeAsT.Storage.*` and scan engines from `AdaskoTheBeAsT.FileScan.*` on NuGet.org. When developing locally against this repository, run `dotnet pack -c Release -o artifacts` to generate all 13 `.nupkg` packages and restore from `artifacts/` alongside NuGet.org.
 
 ```powershell
 dotnet add package AdaskoTheBeAsT.FileTransfer.AspNetCore --version 1.0.0
@@ -305,7 +307,7 @@ sequenceDiagram
 
     C->>T: 📤 PATCH final chunk (Upload-Offset: N, SHA-256)
     T->>D: 🧱 Append final bytes
-    T->>P: 🔬 Libmagic MIME + 🦠 ClamAV Scan
+    T->>P: 🔬 MIME Detector + 🦠 FileScan
     alt ✅ Clean & Allowed
         P->>S: 🚀 Atomic Store
         S-->>P: 🧾 StorageReceipt
@@ -386,6 +388,62 @@ builder.Services
 
 ---
 
+## Async scanning, direct uploads & durable job store
+
+When malware scanning latency or large files should not hold open HTTP requests, decouple ingestion from scanning across three asynchronous modes (plus hybrid sync/async size-threshold routing) documented in [ADRs 0016–0020](docs/adr/README.md) and the [Async Scanning & Direct Uploads recipe](docs/recipes/async-scanning-and-direct-uploads.md):
+
+| Mode | Packages | How it works | Endpoints / DI extensions |
+| --- | --- | --- | --- |
+| **Mode 1 — Sync** | `AspNetCore` | Stage, MIME check, scan, and commit inline (`200 OK`) | `MapValidatedUpload` |
+| **Mode 2A — Deferred worker** | `AspNetCore` | MIME-check & write to `quarantine`, return `202 Accepted`, scan & promote asynchronously via `UploadProcessingWorker` (zero-egress `IServerSideCopyStorage` when supported) | `AddAsyncUploadProcessing`, `MapAsyncValidatedUpload`, `MapHybridValidatedUpload`, `MapUploadStatus`, `MapUploadCancel` |
+| **Mode 2B — Distributed `FileScan.Worker`** | `AspNetCore` + `AsyncScan` + `AdaskoTheBeAsT.Messaging.*` | Dispatch `ScanJob` messages to external `FileScan.Worker` fleets; consume `ScanJobResult` verdicts from queues or HMAC-SHA256 webhooks with multi-engine quorum evaluation & domain events | `AddMessagingAsyncScanDispatcher`, `AddFileScanVerdictProcessor`, `AddFileScanVerdictConsumer`, `MapFileScanVerdictWebhook`, `AddMessagingUploadEventPublisher` |
+| **Mode 3 — Direct-to-cloud** | `AspNetCore` + `AsyncScan` + `IPresignedUploadStorage` (`Storage.*`) | Mint presigned quarantine upload URLs, then trigger scanning via explicit completion endpoint or cloud bucket notifications (S3, Azure Blob, GCS) | `MapDirectUploadNegotiation`, `MapDirectUploadComplete`, `AddStorageEventDirectUploadConsumer` |
+| **Durable multi-pod job store** | `JobStore.Dapper` + your ADO.NET driver | Replaces default `InMemoryUploadJobStore` (`IUploadJobStore`, `IUploadJobReader`, `IUploadJobWriter`, `IUploadJobQueryStore`) with atomic row-version CAS across **SQLite, SQL Server, PostgreSQL, MySQL, and Oracle** | `AddDapperUploadJobStore`, `DapperUploadJobSchemaInitializer` |
+
+```csharp
+using AdaskoTheBeAsT.FileTransfer.AspNetCore;
+using AdaskoTheBeAsT.FileTransfer.AsyncScan;
+using AdaskoTheBeAsT.FileTransfer.DependencyInjection;
+using AdaskoTheBeAsT.FileTransfer.JobStore.Dapper;
+using Npgsql;
+
+builder.Services.AddFileTransfer(ft => ft
+    .AddAspNetCoreEndpoints()
+    .AddAsyncUploadProcessing()
+    .AddMessagingAsyncScanDispatcher(o => o.ScanJobPublisherName = "scan-jobs")
+    .AddFileScanVerdictConsumer(o => o.VerdictSourceName = "scan-verdicts")
+    .AddMessagingUploadEventPublisher(o => o.PublisherName = "upload-events")
+    .AddDirectoryTarget("quarantine", Path.Combine(dataRoot, "quarantine"))
+    .AddDirectoryTarget("final", Path.Combine(dataRoot, "final")));
+
+// Persist upload jobs across horizontally scaled pods (SQLite, SQL Server, PostgreSQL, MySQL, Oracle):
+builder.Services.AddDapperUploadJobStore(
+    () => new NpgsqlConnection(builder.Configuration.GetConnectionString("UploadJobs")),
+    PostgreSqlDapperUploadJobSqlDialect.Instance,
+    options =>
+    {
+        options.SchemaName = "uploads";
+        options.MaxOptimisticConcurrencyRetries = 16;
+    });
+
+var app = builder.Build();
+await app.Services.GetRequiredService<DapperUploadJobSchemaInitializer>().EnsureSchemaAsync();
+
+app.MapHybridValidatedUpload("/uploads/hybrid", o =>
+{
+    o.SourceName = "stream";
+    o.PipelineName = "documents";
+    o.QuarantineTargetName = "quarantine";
+    o.DestinationTargetName = "final";
+    o.AuthorizationPolicy = "write-uploads";
+});
+app.MapUploadStatus("/uploads/status/{jobId}", "write-uploads");
+app.MapUploadCancel("/uploads/{jobId}/cancel", "write-uploads");
+app.MapFileScanVerdictWebhook("/webhooks/filescan/verdict", o => o.Secret = webhookSecret);
+```
+
+---
+
 ## Run the frontend demos
 
 The [Nx workspace](frontend) has separate Angular and React apps. Each uses its own controls for buffered forms and streaming multipart:
@@ -395,7 +453,7 @@ The [Nx workspace](frontend) has separate Angular and React apps. Each uses its 
 | Angular | `@adaskothebeast/angular/upload` | `http://127.0.0.1:4200` |
 | React | `@adaskothebeast/react/upload` | `http://127.0.0.1:4201` |
 
-From the repository root run `docker compose up --build`. The stack starts the [.NET minimal API](samples/UploadApi) alongside ClamAV and YARA-X (`adaskothebeast/yarax-webapi:chiseled`, running both scanners in parallel), waits for ClamAV, and publishes only the API on `127.0.0.1:53921`. It keeps uploads and scanner signatures in named volumes. The API uses a local-only demo cookie minted by `/demo/session`; replace it with real authentication before deployment.
+From the repository root run `docker compose up --build`. The stack starts the [.NET minimal API](samples/UploadApi) alongside ClamAV and YARA-X (`adaskothebeast/yarax-webapi:chiseled`, running both scanners in parallel; optional `sidecar`, `async-composite`, and `async-split` profiles add `filescan-webapi` and `filescan-worker`), waits for ClamAV, and publishes only the API on `127.0.0.1:53921`. It keeps uploads and scanner signatures in named volumes. The API uses a local-only demo cookie minted by `/demo/session`; replace it with real authentication before deployment.
 
 With Node.js 24.15+ (see `frontend/package.json` for the supported ranges), run:
 
@@ -415,20 +473,22 @@ For use in another app, install the framework package and `@adaskothebeast/uploa
 
 ## Choose a storage target
 
-Every storage package provides split upload (`*UploadStorage : IUploadStorage`) and download (`*DownloadStorage : IDownloadStorage`) classes with independent named target registries in `AddFileTransfer(...)`. Each storage provider lives in its own NuGet package so your app pulls in only the SDKs it uses:
+Local disk storage (`DirectoryUploadStorage` / `DirectoryDownloadStorage`) is built into `AdaskoTheBeAsT.FileTransfer` + `.DependencyInjection` via `AddDirectoryTarget`, `AddDirectoryUploadTarget`, and `AddDirectoryDownloadTarget`.
 
-- **`Add*Target("name", ...)`** — shorthand that registers **both** `IUploadStorage` and `IDownloadStorage` under the same target name.
-- **`Add*UploadTarget("name", ...)`** — registers **upload-only** (`IUploadStorage`), e.g. for write-only dropboxes.
-- **`Add*DownloadTarget("name", ...)`** — registers **download-only** (`IDownloadStorage`), e.g. for read-only replicas or CDN origins.
-- **`Add*UploadStorage(...)` / `Add*DownloadStorage(...)`** — standalone `IServiceCollection` extensions for non-web or minimal DI hosts.
+All 16 cloud, drive, protocol, and artifact-registry storage providers live in the standalone Layer 0 **`AdaskoTheBeAsT.Storage.*`** NuGet packages (`AdaskoTheBeAsT.Storage.Abstractions` + one package per backend) so your app pulls in only the SDKs it uses. Register any Layer 0 store on `IServiceCollection` with its `AddStorage*` extension, then bridge it into `AddFileTransfer(...)` through `StorageBridgeBuilderExtensions` (`StorageUploadAdapter` / `StorageDownloadAdapter`, preserving optional capabilities such as `IServerSideCopyStorage`, `IObjectTagStorage`, and `IPresignedUploadStorage` via `IStorageCapabilityProvider`):
+
+- **`AddNamedStorageTarget("target", storeName?, enableUpload, enableDownload)`** — bridges a store registered in `IStorageStoreResolver` for uploads, downloads, or both.
+- **`AddStorageTarget("target", storeOrFactory)`** — registers a bidirectional Layer 0 store (`IWriteStorage` + `IReadStorage`) directly.
+- **`AddStorageWriteTarget("target", factory)`** — registers an **upload-only** (`IWriteStorage`) target, e.g. for write-only dropboxes.
+- **`AddStorageReadTarget("target", factory)`** — registers a **download-only** (`IReadStorage`) target, e.g. for read-only replicas or CDN origins.
 
 The target name passed to `MapValidatedUpload` or `MapFileDownload` is chosen by the app, not the caller. For example, use `"disk"` for one route, `"archive"` for SharePoint, and `"partner-ftps"` for B2B deliveries.
 
 ```mermaid
 flowchart TD
     Need{"🧭 Where do your files live?"}
-    Need -->|"💾 Local / Mounted Volume<br/>(Disk · NFS · EFS · FSx · Filestore)"| Dir["📁 DirectoryUploadStorage / DirectoryDownloadStorage<br/>(Built into core)"]
-    Need -->|"☁️ Cloud Object Storage"| Obj["🪣 Azure Blob · S3 / R2 / MinIO · GCS"]
+    Need -->|"💾 Local / Mounted Volume<br/>(Disk · NFS · EFS · FSx · Filestore)"| Dir["📁 Built-in Directory*Storage<br/>or AdaskoTheBeAsT.Storage.FileSystem"]
+    Need -->|"☁️ Cloud Object Storage"| Obj["🪣 Azure Blob · AWS S3 / R2 / MinIO · GCS"]
     Need -->|"📂 Cloud Drives & Docs"| Drive["🗂️ SharePoint · OneDrive · Google Drive · Dropbox · Box"]
     Need -->|"🔌 File Transfer Protocols"| Proto["🔐 SFTP (SSH) · FTPS / FTP · WebDAV (HTTPS)"]
     Need -->|"🏢 Corporate File Shares<br/>(No OS Mount Needed)"| Share["🖥️ SMB2 / SMB3 (Direct) · Azure Files (REST)"]
@@ -438,31 +498,39 @@ flowchart TD
 
 ### Storage target comparison
 
-| Target | Package | Builder extensions (`*Target` / `*UploadTarget` / `*DownloadTarget`) | No-overwrite upload guard | Streaming download capabilities |
+| Target | Package | Layer 0 DI / FileTransfer bridge | No-overwrite upload guard | Streaming download capabilities |
 | --- | --- | --- | --- | --- |
-| 💾 Local / mounted directory | `AdaskoTheBeAsT.FileTransfer` + `.DependencyInjection` | `AddDirectory*("disk", dir)` | `.partial` + `File.Move(..., overwrite: false)` | Seekable `FileStream`, byte ranges, deterministic ETag |
-| ☁️ Azure Blob Storage | `Storage.AzureBlob` | `AddAzureBlob*("blobs", ...)` | `If-None-Match: *` | Native streaming download, `HttpRange`, ETag `If-Match` |
-| ☁️ S3 / S3-compatible | `Storage.S3` | `AddS3*("s3", ...)` | `IfNoneMatch: *` | Native `GetObjectAsync`, `ByteRange`, ETag `If-Match` |
-| ☁️ Google Cloud Storage | `Storage.GoogleCloud` | `AddGoogleCloud*("gcs", ...)` | `ifGenerationMatch=0` | Backpressure-bounded `Pipe`, byte ranges, generation `If-Match` |
-| 📂 SharePoint | `Storage.SharePoint` | `AddSharePoint*("archive", ...)` | `conflictBehavior: fail` | Graph streaming download, byte ranges, ETag, no auth on 302 |
-| 📂 Microsoft OneDrive | `Storage.OneDrive` | `AddOneDrive*("onedrive", ...)` | `conflictBehavior: fail` | Graph streaming download, byte ranges, ETag, no auth on 302 |
-| 📂 Google Drive | `Storage.GoogleDrive` | `AddGoogleDrive*("gdrive", ...)` | Pre-generated file ID | `alt=media&supportsAllDrives=true`, byte ranges, ETag |
-| 📂 Dropbox | `Storage.Dropbox` | `AddDropbox*("dropbox", ...)` | `mode: add`, `strict_conflict: true` | `POST /2/files/download`, `Dropbox-API-Result`, rev `If-Match`, ranges |
-| 📂 Box | `Storage.Box` | `AddBox*("box", ...)` | `409 item_name_in_use` + SHA-1 digests | Handles `202 Retry-After`, follows 302 without auth leak, byte ranges |
-| 🔌 SFTP | `Storage.Sftp` | `AddSftp*("sftp", ...)` | `.partial` + `SSH_FXP_RENAME` | Pinned SHA-256 host key, direct seek + bounded range stream |
-| 🔌 FTPS / FTP | `Storage.Ftp` | `AddFtp*("ftps", ...)` | `.partial` + non-overwriting move | Explicit TLS + cert pin, `REST` offset resume + bounded range stream |
-| 🔌 WebDAV (RFC 4918) | `Storage.WebDav` | `AddWebDav*("webdav", ...)` | `.partial` + `MOVE` (`Overwrite: F`) | HTTPS `GET` streaming, `Range`, `If-Match` / `ETag` |
-| 🏢 SMB2 / SMB3 (direct) | `Storage.Smb` | `AddSmb*("smb", ...)` | `FILE_CREATE` `.partial` + `ReplaceIfExists=false` | Direct SMB2/3 chunked `ReadFile` stream, byte ranges, no OS mount |
-| 🏢 Azure Files | `Storage.AzureFiles` | `AddAzureFiles*("files", ...)` | `.partial` + rename `replace-if-exists: false` | Azure Files REST streaming, `x-ms-range`, ETag `If-Match` |
-| 📦 JFrog Artifactory | `Storage.Artifactory` | `AddArtifactory*("jfrog", ...)` | `HEAD` create-only guard + `X-Checksum-Sha256` | HTTPS `GET` streaming, `Range`, `If-Match` / `ETag` / SHA-256 |
-| 📦 NuGet v3 feed | `Storage.NuGet` | `AddNuGet*("nuget", ...)` | NuGet feed `409 Conflict` (`NativeNupkg` or `WrapContent`) | `PackageBaseAddress/3.0.0` streaming, `Range`, `If-Match`, optional unwrap |
+| 💾 Local / mounted directory | Built into `AdaskoTheBeAsT.FileTransfer` (or `AdaskoTheBeAsT.Storage.FileSystem`) | `AddDirectory*("disk", dir)` or `AddStorageFileSystem` + `AddNamedStorageTarget` | `.partial` + `File.Move(..., overwrite: false)` | Seekable `FileStream`, byte ranges, deterministic ETag |
+| ☁️ Azure Blob Storage | `AdaskoTheBeAsT.Storage.AzureBlob` | `AddStorageAzureBlob` + `AddNamedStorageTarget` | `If-None-Match: *` | Native streaming download, `HttpRange`, ETag `If-Match`, presigned + server-side copy |
+| ☁️ S3 / S3-compatible | `AdaskoTheBeAsT.Storage.AwsS3` | `AddStorageAwsS3` + `AddNamedStorageTarget` | `IfNoneMatch: *` | Native `GetObjectAsync`, `ByteRange`, ETag `If-Match`, presigned + server-side copy |
+| ☁️ Google Cloud Storage | `AdaskoTheBeAsT.Storage.GoogleCloud` | `AddStorageGoogleCloud` + `AddNamedStorageTarget` | `ifGenerationMatch=0` | Backpressure-bounded `Pipe`, byte ranges, generation `If-Match`, presigned + server-side copy |
+| 📂 SharePoint | `AdaskoTheBeAsT.Storage.SharePoint` | `AddStorageSharePoint` + `AddNamedStorageTarget` | `conflictBehavior: fail` | Graph streaming download, byte ranges, ETag, no auth on 302 |
+| 📂 Microsoft OneDrive | `AdaskoTheBeAsT.Storage.OneDrive` | `AddStorageOneDrive` + `AddNamedStorageTarget` | `conflictBehavior: fail` | Graph streaming download, byte ranges, ETag, no auth on 302 |
+| 📂 Google Drive | `AdaskoTheBeAsT.Storage.GoogleDrive` | `AddStorageGoogleDrive` + `AddNamedStorageTarget` | Pre-generated file ID | `alt=media&supportsAllDrives=true`, byte ranges, ETag |
+| 📂 Dropbox | `AdaskoTheBeAsT.Storage.Dropbox` | `AddStorageDropbox` + `AddNamedStorageTarget` | `mode: add`, `strict_conflict: true` | `POST /2/files/download`, `Dropbox-API-Result`, rev `If-Match`, ranges |
+| 📂 Box | `AdaskoTheBeAsT.Storage.Box` | `AddStorageBox` + `AddNamedStorageTarget` | `409 item_name_in_use` + SHA-1 digests | Handles `202 Retry-After`, follows 302 without auth leak, byte ranges |
+| 🔌 SFTP | `AdaskoTheBeAsT.Storage.Sftp` | `AddStorageSftp` + `AddNamedStorageTarget` | `.partial` + `SSH_FXP_RENAME` | Pinned SHA-256 host key, direct seek + bounded range stream |
+| 🔌 FTPS / FTP | `AdaskoTheBeAsT.Storage.Ftp` | `AddStorageFtp` + `AddNamedStorageTarget` | `.partial` + non-overwriting move | Explicit TLS + cert pin, `REST` offset resume + bounded range stream |
+| 🔌 WebDAV (RFC 4918) | `AdaskoTheBeAsT.Storage.WebDav` | `AddStorageWebDav` + `AddNamedStorageTarget` | `.partial` + `MOVE` (`Overwrite: F`) | HTTPS `GET` streaming, `Range`, `If-Match` / `ETag` |
+| 🏢 SMB2 / SMB3 (direct) | `AdaskoTheBeAsT.Storage.Smb` | `AddStorageSmb` + `AddNamedStorageTarget` | `FILE_CREATE` `.partial` + `ReplaceIfExists=false` | Direct SMB2/3 chunked `ReadFile` stream, byte ranges, no OS mount |
+| 🏢 Azure Files | `AdaskoTheBeAsT.Storage.AzureFiles` | `AddStorageAzureFiles` + `AddNamedStorageTarget` | `.partial` + rename `replace-if-exists: false` | Azure Files REST streaming, `x-ms-range`, ETag `If-Match` |
+| 📦 JFrog Artifactory | `AdaskoTheBeAsT.Storage.Artifactory` | `AddStorageArtifactory` + `AddNamedStorageTarget` | `HEAD` create-only guard + `X-Checksum-Sha256` | HTTPS `GET` streaming, `Range`, `If-Match` / `ETag` / SHA-256 |
+| 📦 NuGet v3 feed | `AdaskoTheBeAsT.Storage.NuGet` | `AddStorageNuGet` + `AddNamedStorageTarget` | NuGet feed `409 Conflict` (`NativeNupkg` or `WrapContent`) | `PackageBaseAddress/3.0.0` streaming, `Range`, `If-Match`, optional unwrap |
 
 ### Combine named sources, pipelines, and targets in one app
 
-To send PDFs to SharePoint while leaving the local-disk routes unchanged, install `AdaskoTheBeAsT.FileTransfer.Storage.SharePoint` and add the new pipeline and target inside `AddFileTransfer(...)` (assuming an `ISharePointStorageClient` and a `"write-archive"` authorization policy are registered):
+To send PDFs to SharePoint while leaving the local-disk routes unchanged, install `AdaskoTheBeAsT.Storage.SharePoint`, register the store on `builder.Services`, and bridge it inside `AddFileTransfer(...)` (assuming an `ISharePointStorageClient` and a `"write-archive"` authorization policy are registered):
 
 ```csharp
-using AdaskoTheBeAsT.FileTransfer.Storage.SharePoint;
+using AdaskoTheBeAsT.Storage.SharePoint;
+
+builder.Services.AddStorageSharePoint(
+    sp => sp.GetRequiredService<ISharePointStorageClient>(),
+    o =>
+    {
+        o.StoreName = "archive";
+        o.Folder = "Incoming";
+    });
 
 builder.Services.AddFileTransfer(ft => ft
     .AddPipeline("archive-pdfs", p => p
@@ -473,10 +541,7 @@ builder.Services.AddFileTransfer(ft => ft
         {
             MaximumFileBytes = 10L * 1024 * 1024,
         }))
-    .AddSharePointTarget(
-        "archive",
-        sp => sp.GetRequiredService<ISharePointStorageClient>(),
-        folder: "Incoming"));
+    .AddNamedStorageTarget("archive"));
 ```
 
 After `builder.Build()`, map the route reusing the `"stream"` source from the quick start:
@@ -496,96 +561,118 @@ app.MapValidatedUpload("/uploads/archive", new UploadEndpointOptions
 #### 🌐 WebDAV (Nextcloud, ownCloud, Synology/QNAP NAS, Apache `mod_dav`)
 
 ```csharp
-using AdaskoTheBeAsT.FileTransfer.Storage.WebDav;
+using AdaskoTheBeAsT.Storage.WebDav;
 
-builder.Services.AddFileTransfer(ft => ft
-    .AddWebDavTarget("nextcloud", new WebDavUploadStorageOptions
-    {
-        BaseUri = new Uri("https://cloud.example.com/remote.php/dav/files/uploader/"),
-        Directory = "incoming",
-        EnsureDirectoryExists = true,
-        AuthenticateAsync = WebDavAuthentication.Basic(username, appPassword),
-    }));
+builder.Services.AddStorageWebDav(new WebDavStorageOptions
+{
+    StoreName = "nextcloud",
+    BaseUri = new Uri("https://cloud.example.com/remote.php/dav/files/uploader/"),
+    Directory = "incoming",
+    EnsureDirectoryExists = true,
+    AuthenticateAsync = WebDavAuthentication.Basic(username, appPassword),
+});
+
+builder.Services.AddFileTransfer(ft => ft.AddNamedStorageTarget("nextcloud"));
 ```
 
 #### 🔒 FTPS (Explicit TLS by default, optional SHA-256 certificate pinning)
 
 ```csharp
-using AdaskoTheBeAsT.FileTransfer.Storage.Ftp;
+using AdaskoTheBeAsT.Storage.Ftp;
 
-builder.Services.AddFileTransfer(ft => ft
-    .AddFtpTarget("partner-ftps", new FtpUploadStorageOptions
-    {
-        Host = "ftps.partner.example",
-        Port = 21,
-        Username = ftpUser,
-        Password = ftpPassword,
-        Directory = "/incoming",
-        CertificateSha256 = "SHA256:...", // Optional pin; omits to use OS PKI validation
-    }));
+builder.Services.AddStorageFtp(new FtpStorageOptions
+{
+    StoreName = "partner-ftps",
+    Host = "ftps.partner.example",
+    Port = 21,
+    Username = ftpUser,
+    Password = ftpPassword,
+    Directory = "/incoming",
+    CertificateSha256 = "SHA256:...", // Optional pin; omit to use OS PKI validation
+});
+
+builder.Services.AddFileTransfer(ft => ft.AddNamedStorageTarget("partner-ftps"));
 ```
 
 #### 🖥️ Direct SMB2 / SMB3 (Windows shares & NAS from Linux containers without OS mounts)
 
 ```csharp
-using AdaskoTheBeAsT.FileTransfer.Storage.Smb;
+using AdaskoTheBeAsT.Storage.Smb;
 
-builder.Services.AddFileTransfer(ft => ft
-    .AddSmbTarget("nas-smb", new SmbUploadStorageOptions
-    {
-        Host = "fileserver.corp.local",
-        ShareName = "uploads",
-        Directory = "incoming",
-        Domain = "CORP",
-        Username = smbUser,
-        Password = smbPassword,
-        EnsureDirectoryExists = true,
-    }));
+builder.Services.AddStorageSmb(new SmbStorageOptions
+{
+    StoreName = "nas-smb",
+    Host = "fileserver.corp.local",
+    ShareName = "uploads",
+    Directory = "incoming",
+    Domain = "CORP",
+    Username = smbUser,
+    Password = smbPassword,
+    EnsureDirectoryExists = true,
+});
+
+builder.Services.AddFileTransfer(ft => ft.AddNamedStorageTarget("nas-smb"));
 ```
 
 #### 📦 Box (Direct multipart < 20 MiB + SHA-1 chunked upload sessions >= 20 MiB)
 
 ```csharp
-using AdaskoTheBeAsT.FileTransfer.Storage.Box;
+using AdaskoTheBeAsT.Storage.Box;
 
-builder.Services.AddFileTransfer(ft => ft
-    .AddBoxTarget("box", getBoxAccessToken, folderId: "123456789"));
+builder.Services.AddStorageBox(new BoxStorageOptions
+{
+    StoreName = "box",
+    FolderId = "123456789",
+    AccessTokenProvider = getBoxAccessToken,
+});
+
+builder.Services.AddFileTransfer(ft => ft.AddNamedStorageTarget("box"));
 ```
 
 #### ☁️ Microsoft OneDrive (Standalone package for Personal & Business via Microsoft Graph)
 
 ```csharp
-using AdaskoTheBeAsT.FileTransfer.Storage.OneDrive;
+using AdaskoTheBeAsT.Storage.OneDrive;
 using Azure.Identity;
 
-builder.Services.AddFileTransfer(ft => ft
-    .AddOneDriveTarget(
-        "onedrive",
-        _ => new DefaultAzureCredential(),
-        OneDriveDriveTarget.User("alice@contoso.com"), // Or .Me() / .Drive(driveId)
-        folder: "Incoming"));
+builder.Services.AddStorageOneDrive(
+    _ => new DefaultAzureCredential(),
+    o =>
+    {
+        o.StoreName = "onedrive";
+        o.Target = OneDriveDriveTarget.User("alice@contoso.com"); // Or .Me() / .Drive(driveId)
+        o.Folder = "Incoming";
+    });
+
+builder.Services.AddFileTransfer(ft => ft.AddNamedStorageTarget("onedrive"));
 ```
 
 #### 📦 JFrog Artifactory & NuGet v3 feed (and parallel multi-storage with failover download)
 
 ```csharp
-using AdaskoTheBeAsT.FileTransfer.Storage.Artifactory;
-using AdaskoTheBeAsT.FileTransfer.Storage.NuGet;
+using AdaskoTheBeAsT.Storage.Artifactory;
+using AdaskoTheBeAsT.Storage.NuGet;
+
+builder.Services.AddStorageArtifactory(new ArtifactoryStorageOptions
+{
+    StoreName = "jfrog",
+    BaseUri = new Uri("https://company.jfrog.io/artifactory/"),
+    Repository = "uploads-generic-local",
+    Prefix = "incoming",
+    AuthenticateAsync = ArtifactoryAuthentication.AccessToken(jfrogToken),
+});
+
+builder.Services.AddStorageNuGet(new NuGetStorageOptions
+{
+    StoreName = "nuget-mirror",
+    ServiceIndexUri = new Uri("https://packages.example.com/v3/index.json"),
+    PackageMode = NuGetPackageMode.WrapContent, // Or NuGetPackageMode.NativeNupkg (default)
+    AuthenticateAsync = NuGetAuthentication.ApiKey(nugetApiKey),
+});
 
 builder.Services.AddFileTransfer(ft => ft
-    .AddArtifactoryTarget("jfrog", new ArtifactoryStorageOptions
-    {
-        BaseUri = new Uri("https://company.jfrog.io/artifactory/"),
-        Repository = "uploads-generic-local",
-        Prefix = "incoming",
-        AuthenticateAsync = ArtifactoryAuthentication.AccessToken(jfrogToken),
-    })
-    .AddNuGetTarget("nuget-mirror", new NuGetStorageOptions
-    {
-        ServiceIndexUri = new Uri("https://packages.example.com/v3/index.json"),
-        PackageMode = NuGetPackageMode.WrapContent, // Or NuGetPackageMode.NativeNupkg (default)
-        AuthenticateAsync = NuGetAuthentication.ApiKey(nugetApiKey),
-    })
+    .AddNamedStorageTarget("jfrog")
+    .AddNamedStorageTarget("nuget-mirror")
     // Register a parallel composite target:
     // - UseUploadOnly() / AddCompositeUploadTarget(...) for upload-only fan-out
     // - EnableFailoverDownload() (default on AddCompositeTarget) for upload + failover download
@@ -602,7 +689,7 @@ Composite uploads report both **per-store progress** (`IUploadStorageProgress` /
 
 Use distinct names for registrations of the same kind. When multiple pipelines call `.UseStaging("shared")`, they share one `UploadStaging` admission budget. Non-web hosts can resolve `UploadPipeline` with `GetRequiredKeyedService<UploadPipeline>(name)` and `IUploadStorage` with `GetRequiredKeyedService<IUploadStorage>(name)` without referencing ASP.NET Core.
 
-Use a private blob container and a credential with the required data-plane permissions. The SharePoint folder must already exist; supply the Microsoft Graph **drive ID**, not the site ID. Neither `Storage.AzureBlob` nor `Storage.SharePoint` depends on native libmagic; when using `BlobStorageClient` or `SharePointStorageClient` directly outside `UploadPipeline`, pass any `IUploadMimeDetector` to `UploadPolicy` if you want client-side MIME enforcement in addition to size limits. For another destination, implement `IUploadStorage` and register it with `AddTarget<T>("name")`: write from the validated stream, return a receipt only after confirmation, and use the receipt to roll back.
+Use a private container/bucket and a credential with least-privilege data-plane permissions. For SharePoint, the target folder must already exist and you supply the Microsoft Graph **drive ID**, not the site ID. Neither `AdaskoTheBeAsT.FileTransfer` nor any `AdaskoTheBeAsT.Storage.*` package depends on native `libmagic`. For a custom destination outside `AdaskoTheBeAsT.Storage.*`, implement `IUploadStorage` (or `IWriteStorage` / `IReadStorage`) and register it with `AddTarget<T>("name")` or `AddStorageTarget(...)`: write from the validated stream, return a receipt only after confirmation, and use the receipt to roll back.
 
 The [provider notes](docs/storage-providers.md) explain setup, conditional writes, rollback differences, and how to verify AWS S3, R2, and MinIO independently.
 
@@ -648,20 +735,39 @@ flowchart LR
 
 ### 🌐 ASP.NET Core streaming download endpoint (`MapFileDownload`)
 
-Register an upload/download target (with `Add*Target` or `Add*DownloadTarget`) and map a `GET`/`HEAD` route using `MapFileDownload`. Always supply `ResolveFileAsync` to enforce per-user or per-tenant ownership before touching storage (preventing IDOR):
+Register an upload/download target (with `AddDirectory*Target`, `AddNamedStorageTarget`, or `AddStorageReadTarget`) and map a `GET`/`HEAD` route using `MapFileDownload`. Always supply `ResolveFileAsync` to enforce per-user or per-tenant ownership before touching storage (preventing IDOR):
 
 ```csharp
 using System.Security.Claims;
 using AdaskoTheBeAsT.FileTransfer.AspNetCore;
+using AdaskoTheBeAsT.Storage.AzureBlob;
+using Azure.Identity;
 
 builder.Services.AddAuthorizationBuilder()
     .AddPolicy("read-uploads", policy => policy.RequireClaim("permission", "files.read"));
 
-// Register both upload & download under "blobs", or split upload-only & download-only:
+builder.Services.AddStorageAzureBlob(o =>
+{
+    o.StoreName = "ingest";
+    o.ServiceUri = "https://myaccount.blob.core.windows.net";
+    o.ContainerName = "ingest";
+    o.Prefix = "incoming/";
+    o.Credential = new DefaultAzureCredential();
+});
+builder.Services.AddStorageAzureBlob(o =>
+{
+    o.StoreName = "archive-read";
+    o.ServiceUri = "https://myreplica.blob.core.windows.net";
+    o.ContainerName = "archive";
+    o.Prefix = "incoming/";
+    o.Credential = new DefaultAzureCredential();
+});
+
+// Bridge write-only and read-only targets independently:
 builder.Services.AddFileTransfer(ft => ft
     .AddAspNetCoreEndpoints()
-    .AddAzureBlobUploadTarget("ingest", ingestContainer, "incoming/")
-    .AddAzureBlobDownloadTarget("archive-read", replicaContainer, "incoming/"));
+    .AddNamedStorageTarget("ingest", enableUpload: true, enableDownload: false)
+    .AddNamedStorageTarget("archive-read", enableUpload: false, enableDownload: true));
 
 app.MapFileDownload("/files/{id}", new DownloadEndpointOptions
 {
@@ -772,11 +878,11 @@ Connect with the same authenticated identity as the upload request. Listen for `
 | --- | --- |
 | 📥 `Receiving` | Progress from 0% to 100%. With a streaming manifest this counts file bytes; otherwise it counts request-body bytes, including framing and fields. If neither a manifest nor `Content-Length` is available, show an indeterminate bar until reception finishes at 100%. |
 | 🔬 `CheckingMime` | Checking the actual MIME type for the current file. |
-| 🦠 `Scanning` | Waiting for the ClamAV verdict for the current file. |
+| 🦠 `Scanning` | Waiting for the malware scan (`Scanner.FileScan`) verdict for the current file. |
 | 🚀 `Storing` | Percentage of file bytes transferred to the final destination across the whole batch. 100% means the destination has confirmed every write. |
 | ✅ `Completed`, 🚫 `Rejected`, 💥 `Failed`, 🛑 `Canceled` | Terminal status. Use the HTTP response to determine the result. |
 
-`percentage` is a whole number or `null`. MIME detection and ClamAV report the current step, not a percentage. `fileNumber` is one-based for checks and final storage. Small or fast transfers can jump straight from 0% to 100%.
+`percentage` is a whole number or `null`. MIME detection and malware scanning report the current step, not a percentage. `fileNumber` is one-based for checks and final storage. Small or fast transfers can jump straight from 0% to 100%.
 
 ### Progress stage lifecycle
 
@@ -784,7 +890,7 @@ Connect with the same authenticated identity as the upload request. Listen for `
 stateDiagram-v2
     state "📥 Receiving (0..100%)" as Receiving
     state "🔬 CheckingMime" as CheckingMime
-    state "🦠 Scanning (ClamAV)" as Scanning
+    state "🦠 Scanning (FileScan)" as Scanning
     state "🚀 Storing (0..100%)" as Storing
     state "✅ Completed" as Completed
     state "🚫 Rejected" as Rejected
@@ -827,7 +933,7 @@ sequenceDiagram
     P-->>H: 🔬 CheckingMime & 🦠 Scanning per file
     H-->>C: 🔍 Validation stage updates
 
-    alt ✅ Every file passes MIME & ClamAV
+    alt ✅ Every file passes MIME & malware scan
         P->>S: 🚀 Stream verified files
         P-->>H: 🚀 Storing (batch %)
         H-->>C: 📈 Storage transfer progress
@@ -893,35 +999,38 @@ Configure JWT bearer authentication to accept SignalR's `access_token` query par
 - **Verified scan limits.** Align `StreamMaxLength`, `MaxFileSize`, and `MaxScanSize`. Enable `AlertExceedsMax` and `AlertEncrypted` to surface supported inspection limits and encrypted content. Reject unverified formats if your policy requires full inspection. A clean verdict isn't proof that a file is harmless.
 - **2 GiB is the upload ceiling, not a promise from ClamAV.** ClamAV documents an approximately 2 GB single-file engine ceiling. Use a lower verified scanner cap unless your deployed engine and configuration can scan exactly **2,147,483,648 bytes**. Don't substitute independent chunk scans for a full-file scan.
 - **Private staging.** Give each app process its own application-owned staging directory outside the web root. Budget for staging, buffered ASP.NET Core temp files, and ClamAV's temporary storage. Schedule `UploadStaging.RemoveAbandonedWorkspaces` to remove stale workspaces after crashes.
-- **Authorization and ingress.** Require an appropriate policy for each configured target. If using cookies, provide CSRF protection that validates a header without parsing the form. Align server and proxy size limits and timeouts. For a failed or interrupted request, handle retries in your app; the upload endpoint is not resumable (use `Source.Tus` when resumability is required).
+- **Authorization and ingress.** Require an appropriate policy for each configured target. If using cookies, provide CSRF protection that validates a header without parsing the form. Align server and proxy size limits and timeouts. For a failed or interrupted request, handle retries in your app; the standard upload endpoint is not resumable (use `Source.Tus` when resumability is required).
+- **Multi-pod async jobs & webhooks.** Replace the default `InMemoryUploadJobStore` with `AdaskoTheBeAsT.FileTransfer.JobStore.Dapper` across horizontally scaled instances. Configure strong HMAC-SHA256 signing secrets on `MapFileScanVerdictWebhook` (`X-Messaging-Timestamp` + `X-Messaging-Signature-256` with replay-window enforcement) and dead-letter queues on Layer 0 `AdaskoTheBeAsT.Messaging.*` consumers.
 
-The scanner adapter uses [ClamAV's documented `INSTREAM` protocol](https://docs.clamav.net/manual/Usage/ClamdProtocol.html#instream) with bounded replies, 64-bit byte counts, and a cancellable deadline. [The architecture decision](docs/adr/0001-upload-pipeline.md) explains why it does not depend on nClam.
+When using `AdaskoTheBeAsT.FileScan.Engine.ClamAV` (backed by `AdaskoTheBeAsT.ClamAV.Client`), ClamAV scanning uses [ClamAV's documented `zINSTREAM` / `:ro` `zSCAN` protocol](https://docs.clamav.net/manual/Usage/ClamdProtocol.html#instream) with bounded replies, 64-bit byte counts, and a cancellable deadline. [ADR 0001](docs/adr/0001-upload-pipeline.md) and [ADR 0019](docs/adr/0019-consolidate-malware-scanners-on-filescan.md) explain the protocol and Layer 2 consolidation decisions.
 
 ---
 
 ## Build and test
 
-Use the .NET 11 SDK and both ASP.NET Core runtimes. The `.Detector.Libmagic` package and its tests use native libmagic. Check the [runtime requirements](https://www.nuget.org/packages/Mime) for your platform.
+Use the .NET 11 SDK and both ASP.NET Core runtimes (`net10.0` + `net11.0`). The `.Detector.Libmagic` package and its tests use native `libmagic`. Check the [runtime requirements](https://www.nuget.org/packages/Mime) for your platform.
 
 ```powershell
 dotnet test -c Release
 dotnet pack -c Release -o artifacts
 ```
 
+When sibling checkouts (`..\AdaskoTheBeAsT.Storage`, `..\AdaskoTheBeAsT.Messaging`, `..\AdaskoTheBeAsT.FileScan`) exist beside this repo, `Directory.Build.props` automatically uses local `ProjectReference`s; pass `-p:UseLocalStorageProjects=false -p:UseLocalMessagingProjects=false -p:UseLocalFileScanProjects=false` to build and pack strictly against published NuGet.org packages. Run `.\format.ps1` to apply Roslyn formatting and ReSharper cleanup.
+
 ```mermaid
 flowchart LR
-    Suite["🧪 Test Pyramid<br/>(44 Projects · net10.0 + net11.0)"]
-    Suite -->|"⚡ Milliseconds"| Unit["🧩 25 Unit Test Suites<br/>Isolated mocks, policy & DI"]
-    Suite -->|"🌐 Real Kestrel"| Kestrel["🚀 4 Full-Stack Suites<br/>HTTP/1.1 · HTTP/2 · SignalR · Tus · gRPC · GraphQL"]
-    Suite -->|"🐳 Live Docker"| Containers["📦 9 Testcontainers Suites<br/>Azurite · MinIO · FakeGCS · SFTP · FTPS · Samba · WebDAV · ClamAV · YaraX"]
-    Suite -->|"🔌 Wire-Level HTTP"| WireMock["🛰️ 6 WireMock.Net Suites<br/>Azure Files · SharePoint · OneDrive · GDrive · Dropbox · Box"]
+    Suite["🧪 Solution & Test Pyramid<br/>(33 Projects · 19 Test Suites · net10.0 + net11.0)"]
+    Suite -->|"⚡ Milliseconds"| Unit["🧩 13 Unit Test Suites<br/>1 per shipping library (policy, DI, AsyncScan, Dapper, detectors, scanner, sources)"]
+    Suite -->|"🌐 Real Kestrel"| Kestrel["🚀 5 Full-Stack Suites<br/>AspNetCore · UploadApi OWASP · Tus · gRPC · GraphQL"]
+    Suite -->|"🐳 Live Docker + WireMock"| Scanner["📦 1 Scanner Integration Suite<br/>ClamAV · YARA-X · CompositeScanEngine · FileScan HTTP WireMock"]
 ```
 
-- **`test/unit/`:** one `.Test` project per library (27 unit test projects). Each project targets .NET 10 and .NET 11 and references the library it tests.
-- **`test/integ/`:** 22 integration test projects covering every transport, detector, scanner, storage backend, and the hardened sample API:
-  - **ASP.NET Core, sample OWASP security & full-stack sources (real Kestrel + `Detector.Libmagic`):** [ASP.NET Core endpoint, Alba + Reqnroll, and SignalR checks](test/integ/AdaskoTheBeAsT.FileTransfer.AspNetCore.IntegrationTest/UploadPolicy.feature), `UploadApi.IntegrationTest` (OWASP security headers, HSTS/`__Host-` cookies, `AllowedHosts`, rate limiting, `X-Correlation-ID`, sanitized RFC 9457 fallback errors, health probes), `Source.Tus.IntegrationTest` (HTTP/1.1 resumable uploads + SHA-256 checksums), `Source.Grpc.IntegrationTest` (HTTP/2 streaming + progress), and `Source.HotChocolate.IntegrationTest` (GraphQL multipart uploads + error mapping).
-  - **Testcontainers (auto-skipped when Linux Docker containers are unavailable; set `FILETRANSFER_SKIP_DOCKER_TESTS=1` to force-skip):** `Storage.AzureBlob.IntegrationTest` (Azurite), `Storage.S3.IntegrationTest` (MinIO + [opt-in live S3/R2/MinIO](docs/storage-providers.md#test-aws-s3-r2-and-minio-separately)), `Storage.GoogleCloud.IntegrationTest` (FakeGcsServer), `Storage.Sftp.IntegrationTest` (OpenSSH SFTP with pinned host-key verification), `Storage.Ftp.IntegrationTest` (Explicit FTPS with pinned SHA-256 TLS certificate), `Storage.Smb.IntegrationTest` (Samba SMB3), `Storage.WebDav.IntegrationTest` (Apache `mod_dav` + HTTPS WireMock checks), and `Scanner.FileScan.IntegrationTest` (`clamav/clamav:1.4`, `adaskothebeast/yarax-webapi:chiseled`, `CompositeScanEngine`, and FileScan HTTP WireMock.Net wire checks).
-  - **WireMock.Net HTTP wire-level suites:** `Storage.AzureFiles.IntegrationTest`, `Storage.SharePoint.IntegrationTest`, `Storage.OneDrive.IntegrationTest`, `Storage.GoogleDrive.IntegrationTest`, `Storage.Dropbox.IntegrationTest`, `Storage.Box.IntegrationTest`, `Storage.Artifactory.IntegrationTest`, and `Storage.NuGet.IntegrationTest`.
+- **Solution layout (`AdaskoTheBeAsT.FileTransfer.slnx`, 33 projects total):** 13 shipping library projects in `src/`, 1 hardened sample API in `samples/UploadApi/`, **13** unit test projects in `test/unit/`, and **6** integration test projects in `test/integ/`.
+- **`test/unit/` (13 projects):** one `.Test` project per shipping library (`FileTransfer`, `DependencyInjection`, `AspNetCore`, `AsyncScan`, `JobStore.Dapper`, `Detector.FileSignatures`, `Detector.Libmagic`, `Detector.ManagedCodeMimeTypes`, `Scanner.FileScan`, `Source.Grpc`, `Source.HotChocolate`, `Source.Multipart`, `Source.Tus`). Each project multi-targets `net10.0` and `net11.0`.
+- **`test/integ/` (6 projects):**
+  - **ASP.NET Core, sample OWASP security & full-stack sources (real Kestrel + `Detector.Libmagic`):** [ASP.NET Core endpoint, Alba + Reqnroll, SignalR, and Mode 2A/2B/3 checks](test/integ/AdaskoTheBeAsT.FileTransfer.AspNetCore.IntegrationTest/UploadPolicy.feature), `UploadApi.IntegrationTest` (OWASP security headers, HSTS/`__Host-` cookies, `AllowedHosts`, rate limiting, `X-Correlation-ID`, sanitized RFC 9457 fallback errors, health probes), `Source.Tus.IntegrationTest` (HTTP/1.1 resumable uploads + SHA-256 checksums), `Source.Grpc.IntegrationTest` (HTTP/2 streaming + progress), and `Source.HotChocolate.IntegrationTest` (GraphQL multipart uploads + error mapping).
+  - **Testcontainers + WireMock (`Scanner.FileScan.IntegrationTest`):** exercises `clamav/clamav:1.4`, `adaskothebeast/yarax-webapi:chiseled`, `CompositeScanEngine`, and `FileScan.WebApi` WireMock.Net HTTP wire contracts (auto-skipped when Linux Docker containers are unavailable; set `FILETRANSFER_SKIP_DOCKER_TESTS=1` to force-skip).
+  - **Companion repository test suites:** Storage provider Testcontainers & WireMock suites (Azurite, MinIO, FakeGCS, SFTP, FTPS, Samba, WebDAV, Azure Files, SharePoint, OneDrive, Google Drive, Dropbox, Box, Artifactory, NuGet) live in `AdaskoTheBeAsT.Storage`; broker suites live in `AdaskoTheBeAsT.Messaging`; scan engine/worker suites live in `AdaskoTheBeAsT.FileScan`.
 - **Opt-in live ClamAV:** wait until your local scanner is ready, set `UPLOADS_CLAMD_TEST_PORT` to its port, and rerun `dotnet test -c Release`.
 - **Opt-in 2 GiB boundary:** run the command below to exercise exactly 2 GiB and one byte over through Kestrel. It uses a test scanner and target, so it doesn't verify ClamAV's large-file capability. Allow 2 GiB of staging space per concurrently tested target.
 
@@ -930,41 +1039,38 @@ $env:UPLOADS_LARGE_TESTS = "1"
 dotnet test --project test/integ/AdaskoTheBeAsT.FileTransfer.AspNetCore.IntegrationTest/AdaskoTheBeAsT.FileTransfer.AspNetCore.IntegrationTest.csproj -c Release -- --filter-trait 'Category=LargeUpload'
 ```
 
-Normal builds treat warnings as errors. To review FileTransfer against Interop's additional analyzer rules without failing the build on existing findings, run `dotnet build -p:UseInteropAnalyzers=true -p:TreatWarningsAsErrors=false`.
+Normal builds treat warnings as errors. To review FileTransfer against the extended analyzer ruleset without failing the build on existing findings, run `dotnet build -p:UseInteropAnalyzers=true -p:TreatWarningsAsErrors=false`.
 
 ---
 
 ## Package map
 
+### Packages in this repository (13 NuGet packages)
+
 | Package | Owns |
 | --- | --- |
-| `AdaskoTheBeAsT.FileTransfer` | Core upload/download contracts (`IUploadStorage`, `IDownloadStorage`), pipeline, staging, MIME policy, and local directory upload & download storage |
-| `AdaskoTheBeAsT.FileTransfer.DependencyInjection` | `AddFileTransfer` fluent builder, independent upload/download target registries, and named pipeline/target wiring for web and non-web hosts |
+| `AdaskoTheBeAsT.FileTransfer` | Core upload/download contracts (`IUploadStorage`, `IDownloadStorage`), `StorageUploadAdapter` / `StorageDownloadAdapter` + `IStorageCapabilityProvider`, pipeline, staging, MIME policy, async job abstractions (`IUploadJobStore`, `IUploadJobReader`, `IUploadJobWriter`, `IUploadJobQueryStore`), composite storage, and local directory upload & download storage |
+| `AdaskoTheBeAsT.FileTransfer.DependencyInjection` | `AddFileTransfer` fluent builder, `StorageBridgeBuilderExtensions` (`AddNamedStorageTarget`, `AddStorageTarget`, `AddStorageWriteTarget`, `AddStorageReadTarget`), independent upload/download target registries, composite builders, and named pipeline/target wiring for web and non-web hosts |
+| `AdaskoTheBeAsT.FileTransfer.AspNetCore` | `IHttpUploadSource`, `BufferedFormUploadSource`, `IHttpUploadExecutor`, `IHttpDownloadExecutor`, `MapValidatedUpload`, `MapFileDownload`, Mode 2A/3 & hybrid endpoints (`MapAsyncValidatedUpload`, `MapHybridValidatedUpload`, `MapUploadStatus`, `MapUploadCancel`, `MapDirectUploadNegotiation`, `MapDirectUploadComplete`), `UploadProcessingWorker`, authorization, and SignalR |
+| `AdaskoTheBeAsT.FileTransfer.AsyncScan` | Mode 2B/3 cloud async scanning (`MessagingAsyncScanDispatcher`, `FileScanVerdictProcessor`, `FileScanVerdictConsumerWorker`, HMAC-SHA256 `MapFileScanVerdictWebhook`, multi-engine quorum `VerdictEvaluator`, `StorageEventDirectUploadConsumerWorker`, and `MessagingUploadEventPublisher`) |
+| `AdaskoTheBeAsT.FileTransfer.JobStore.Dapper` | Durable multi-pod `IUploadJobStore` backed by Dapper with atomic row-version CAS, idempotent schema bootstrap (`DapperUploadJobSchemaInitializer`), and built-in SQL dialects for SQLite, SQL Server, PostgreSQL, MySQL, and Oracle |
 | `AdaskoTheBeAsT.FileTransfer.Detector.FileSignatures` | Pure-managed content-based MIME detection with `FileSignatures` (binary, archive, OOXML, and custom formats) |
 | `AdaskoTheBeAsT.FileTransfer.Detector.Libmagic` | Content-based MIME detection with native `libmagic` |
 | `AdaskoTheBeAsT.FileTransfer.Detector.ManagedCodeMimeTypes` | Zero-dependency pure-managed content-based MIME detection with `ManagedCode.MimeTypes` |
 | `AdaskoTheBeAsT.FileTransfer.Scanner.FileScan` | Unified Layer 2 malware scanner adapter supporting both in-process `IScanEngine` (`ClamAV`, `YaraX`, `YaraX.Remote`, `Composite`) and remote `FileScan.WebApi` HTTP clients |
-| `AdaskoTheBeAsT.FileTransfer.AspNetCore` | `IHttpUploadSource`, `BufferedFormUploadSource`, `IHttpUploadExecutor`, `IHttpDownloadExecutor`, `MapValidatedUpload`, `MapFileDownload`, authorization, and SignalR |
 | `AdaskoTheBeAsT.FileTransfer.Source.Multipart` | Streaming `MultipartReader` upload source plugin (`StreamingMultipartUploadSource`) |
 | `AdaskoTheBeAsT.FileTransfer.Source.Tus` | Native Tus 1.0.0 resumable upload source (`ITusUploadStore`, `DiskTusUploadStore`, `MapTusUpload`) |
 | `AdaskoTheBeAsT.FileTransfer.Source.Grpc` | gRPC upload & streaming download service (`FileTransferGrpcService` turnkey proto + `IGrpcUploadExecutor` / `IGrpcDownloadExecutor`) |
 | `AdaskoTheBeAsT.FileTransfer.Source.HotChocolate` | HotChocolate 16 GraphQL `Upload` scalar source (`IHotChocolateUploadExecutor`, `HotChocolateUploadErrorFilter`) |
-| `AdaskoTheBeAsT.FileTransfer.Storage.AzureBlob` | Azure Blob Storage client, `AzureBlobUploadStorage`, and `AzureBlobDownloadStorage` |
-| `AdaskoTheBeAsT.FileTransfer.Storage.SharePoint` | SharePoint (Microsoft Graph) client, `SharePointUploadStorage`, and `SharePointDownloadStorage` |
-| `AdaskoTheBeAsT.FileTransfer.Storage.OneDrive` | Microsoft OneDrive (Personal & Business via Microsoft Graph) `OneDriveUploadStorage`, `OneDriveDownloadStorage`, and drive resolver |
-| `AdaskoTheBeAsT.FileTransfer.Storage.S3` | S3 / S3-compatible `S3UploadStorage` and `S3DownloadStorage` (AWS S3, Cloudflare R2, MinIO) |
-| `AdaskoTheBeAsT.FileTransfer.Storage.Sftp` | SFTP `SftpUploadStorage` and `SftpDownloadStorage` with pinned SHA-256 host keys |
-| `AdaskoTheBeAsT.FileTransfer.Storage.Ftp` | FTPS (TLS-by-default with optional SHA-256 cert pinning) and opt-in FTP upload & download adapters |
-| `AdaskoTheBeAsT.FileTransfer.Storage.Smb` | Direct SMB2/SMB3 `SmbUploadStorage` and `SmbDownloadStorage` without requiring OS CIFS mounts |
-| `AdaskoTheBeAsT.FileTransfer.Storage.WebDav` | RFC 4918 WebDAV `WebDavUploadStorage` (`PUT` `.partial` + `MOVE` `Overwrite: F`) and `WebDavDownloadStorage` |
-| `AdaskoTheBeAsT.FileTransfer.Storage.AzureFiles` | Azure Files (SMB share) `AzureFilesUploadStorage` and `AzureFilesDownloadStorage` |
-| `AdaskoTheBeAsT.FileTransfer.Storage.GoogleCloud` | Google Cloud Storage `GoogleCloudUploadStorage` and `GoogleCloudDownloadStorage` |
-| `AdaskoTheBeAsT.FileTransfer.Storage.GoogleDrive` | Google Drive resumable upload and streaming download adapters |
-| `AdaskoTheBeAsT.FileTransfer.Storage.Dropbox` | Dropbox upload-session and streaming download adapters |
-| `AdaskoTheBeAsT.FileTransfer.Storage.Box` | Box direct/chunked upload-session (SHA-1) and streaming download adapters |
-| `AdaskoTheBeAsT.FileTransfer.Storage.Artifactory` | JFrog Artifactory `ArtifactoryUploadStorage` (`PUT` + `X-Checksum-Sha256` + matrix properties) and `ArtifactoryDownloadStorage` |
-| `AdaskoTheBeAsT.FileTransfer.Storage.NuGet` | NuGet v3 feed `NuGetUploadStorage` (`PackagePublish/2.0.0`, `NativeNupkg` and `WrapContent`) and `NuGetDownloadStorage` (`PackageBaseAddress/3.0.0`) |
 
-The packages build together and don't depend on the earlier standalone AdaskoTheBeAsT packages. Start with `.AspNetCore`, `.DependencyInjection`, one or more `Detector.*` packages (`.Detector.Libmagic`, `.Detector.FileSignatures`, or `.Detector.ManagedCodeMimeTypes`), `.Scanner.FileScan` (paired with either your chosen in-process `FileScan.Engine.*` package(s) or a remote `FileScan.WebApi`), and the `Source.*` packages you need, then add only the `Storage.*` target packages you use. Neither the core package nor any `Storage.*` package depends on native libmagic.
+### Companion ecosystem packages (separate NuGet.org repositories)
+
+| Layer | Repository / Packages | Role |
+| --- | --- | --- |
+| **Layer 0 — Storage** | `AdaskoTheBeAsT.Storage.Abstractions` + 16 provider packages (`FileSystem`, `AzureBlob`, `AzureFiles`, `AwsS3`, `GoogleCloud`, `SharePoint`, `OneDrive`, `GoogleDrive`, `Dropbox`, `Box`, `Sftp`, `Ftp`, `Smb`, `WebDav`, `Artifactory`, `NuGet`) | Segregated `IReadStorage` / `IWriteStorage` backends, presigned upload URLs, server-side copy, object tags, and cloud bucket event parsers bridged via `AddNamedStorageTarget` |
+| **Layer 0 — Messaging** | `AdaskoTheBeAsT.Messaging.Abstractions` + 11 broker/sink packages (`AzureServiceBus`, `AzureStorageQueue`, `AzureEventHubs`, `AwsSqs`, `AwsSns`, `AwsEventBridge`, `GoogleCloudPubSub`, `Kafka`, `RabbitMq`, `RabbitMq.Streams`, `Webhook`) | Broker-agnostic `IMessageSource` / `IMessagePublisher` & HMAC-SHA256 webhooks powering `AsyncScan` Mode 2B/3 queues and domain events |
+| **Layer 2 — Malware Scanning** | `AdaskoTheBeAsT.FileScan.*` (`Contracts`, `Abstractions`, `Engine.ClamAV`, `Engine.YaraX`, `Engine.YaraX.Remote`, `Engine.Composite`, `Client.Http`, `Client.Grpc`, plus `FileScan.Worker` / `FileScan.WebApi` hosts; backed by `AdaskoTheBeAsT.ClamAV.Client` and `AdaskoTheBeAsT.YaraX.*`) | Pluggable in-process `IScanEngine` implementations, multi-engine composite fan-out, and remote HTTP/gRPC scanning consumed by `Scanner.FileScan` |
+
+Start with `.AspNetCore`, `.DependencyInjection`, one or more `Detector.*` packages (`.Detector.Libmagic`, `.Detector.FileSignatures`, or `.Detector.ManagedCodeMimeTypes`), `.Scanner.FileScan` (paired with your chosen `AdaskoTheBeAsT.FileScan.Engine.*` package(s) or a remote `FileScan.WebApi`), and the `Source.*` packages you need; add `.AsyncScan` and `.JobStore.Dapper` for distributed async/direct uploads and multi-pod job persistence, and install only the `AdaskoTheBeAsT.Storage.*` and `AdaskoTheBeAsT.Messaging.*` packages your deployment uses. Neither the core package nor any `AdaskoTheBeAsT.Storage.*` package depends on native `libmagic`.
 
 [🍳 Recipes](docs/recipes/README.md) · [🏛️ ADRs](docs/adr/README.md) · [📋 Storage Providers](docs/storage-providers.md) · [MIT license](LICENSE) · [Changelog](CHANGELOG.md)

@@ -10,16 +10,16 @@
   </ItemGroup>
 
   <ItemGroup Condition="'$(UseLocalFileScanProjects)' != 'true'">
-    <PackageReference Include="AdaskoTheBeAsT.FileScan.Abstractions" />
-    <PackageReference Include="AdaskoTheBeAsT.FileScan.Client.Http" />
+    <PackageReference Include="AdaskoTheBeAsT.FileScan.Abstractions" Version="$(AdaskoFileScanPackageVersion)" />
+    <PackageReference Include="AdaskoTheBeAsT.FileScan.Client.Http" Version="$(AdaskoFileScanPackageVersion)" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(TargetFramework)' == 'net10.0'">
-    <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="10.0.16" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(TargetFramework)' == 'net11.0'">
-    <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="11.0.1" />
   </ItemGroup>
 
   <ItemGroup>

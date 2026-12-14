@@ -75,7 +75,7 @@ public sealed class MyCustomUploadStorage(IMyStorageClient client) : IUploadStor
 }
 ```
 
-Register it with `AddTarget<MyCustomUploadStorage>("my-store")` (and `AddDownloadTarget<MyCustomDownloadStorage>("my-store")` for downloads)!
+Register it with `AddTarget<MyCustomUploadStorage>("my-store")` (and `AddDownloadTarget<MyCustomDownloadStorage>("my-store")` for downloads) — or implement Layer 0 `IWriteStorage` / `IReadStorage` (`AdaskoTheBeAsT.Storage.Abstractions`) and bridge it with `AddStorageTarget(...)` / `AddNamedStorageTarget(...)`!
 
 ## 🧪 Recipe 3: Clean Integration Test Overrides with `Replace*`
 
@@ -108,14 +108,24 @@ Available replacement hooks:
 
 ## 🏃 Running the Repo's Own Test Suites
 
+This solution (`AdaskoTheBeAsT.FileTransfer.slnx`) contains **13 unit test suites** (one per shipping library) and **6 integration test suites** (`AspNetCore`, `UploadApi` OWASP security, `Source.Tus`, `Source.Grpc`, `Source.HotChocolate`, and `Scanner.FileScan` Testcontainers + WireMock):
+
 ```powershell
-# Fast offline run (all 27 unit suites + WireMock + ASP.NET Core / Tus / gRPC / HotChocolate integration suites):
+# Fast offline run (all 13 unit suites + 5 Kestrel full-stack suites + FileScan HTTP WireMock checks):
 $env:FILETRANSFER_SKIP_DOCKER_TESTS = "1"
 dotnet test AdaskoTheBeAsT.FileTransfer.slnx -c Release
 
-# Full run including Testcontainers (Azurite, MinIO, FakeGcs, OpenSSH, FTPS, Samba, WebDAV, ClamAV, YARA-X):
+# Full run including Scanner.FileScan Testcontainers (ClamAV + YARA-X):
 Remove-Item Env:FILETRANSFER_SKIP_DOCKER_TESTS -ErrorAction SilentlyContinue
 dotnet test AdaskoTheBeAsT.FileTransfer.slnx -c Release
+
+# Force NuGet-only package resolution instead of sibling local ProjectReferences:
+dotnet test AdaskoTheBeAsT.FileTransfer.slnx -c Release `
+  -p:UseLocalStorageProjects=false `
+  -p:UseLocalMessagingProjects=false `
+  -p:UseLocalFileScanProjects=false
 ```
+
+Storage provider Testcontainers/WireMock suites live in the companion `AdaskoTheBeAsT.Storage` repository, broker suites in `AdaskoTheBeAsT.Messaging`, and scan engine/worker suites in `AdaskoTheBeAsT.FileScan`.
 
 [⬅️ Cookbook Index](README.md) · [🏛️ Read the ADRs](../adr/README.md)

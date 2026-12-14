@@ -3,7 +3,7 @@ ARG BASE_IMAGE=mcr.microsoft.com/dotnet/aspnet:11.0
 
 FROM ${SDK_IMAGE} AS build
 WORKDIR /source
-COPY global.json Directory.Build.props Directory.Packages.props Directory.Build.targets DeterministicBuild.targets CHANGELOG.md README.md LICENSE ./
+COPY global.json Directory.Build.props Directory.Build.targets DeterministicBuild.targets CHANGELOG.md README.md LICENSE ./
 COPY src/ ./src/
 COPY samples/UploadApi/ ./samples/UploadApi/
 RUN dotnet restore samples/UploadApi/UploadApi.csproj \
