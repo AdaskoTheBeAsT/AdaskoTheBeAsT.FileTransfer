@@ -4,8 +4,16 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Testcontainers" />
-    <PackageReference Include="WireMock.Net" />
+    <PackageReference Include="Testcontainers" Version="4.17.0" />
+    <PackageReference Include="WireMock.Net" Version="2.36.0" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(TargetFramework)' == 'net10.0'">
+    <PackageReference Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(TargetFramework)' == 'net11.0'">
+    <PackageReference Include="Microsoft.Bcl.Cryptography" Version="11.0.1" />
   </ItemGroup>
 
   <ItemGroup>
@@ -21,8 +29,8 @@
   </ItemGroup>
 
   <ItemGroup Condition="'$(UseLocalFileScanProjects)' != 'true'">
-    <PackageReference Include="AdaskoTheBeAsT.FileScan.Engine.ClamAV" />
-    <PackageReference Include="AdaskoTheBeAsT.FileScan.Engine.Composite" />
-    <PackageReference Include="AdaskoTheBeAsT.FileScan.Engine.YaraX.Remote" />
+    <PackageReference Include="AdaskoTheBeAsT.FileScan.Engine.ClamAV" Version="$(AdaskoFileScanPackageVersion)" />
+    <PackageReference Include="AdaskoTheBeAsT.FileScan.Engine.Composite" Version="$(AdaskoFileScanPackageVersion)" />
+    <PackageReference Include="AdaskoTheBeAsT.FileScan.Engine.YaraX.Remote" Version="$(AdaskoFileScanPackageVersion)" />
   </ItemGroup>
 </Project>

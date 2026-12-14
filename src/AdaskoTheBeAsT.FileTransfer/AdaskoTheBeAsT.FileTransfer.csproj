@@ -9,7 +9,7 @@
   </ItemGroup>
 
   <ItemGroup Condition="'$(UseLocalStorageProjects)' != 'true'">
-    <PackageReference Include="AdaskoTheBeAsT.Storage.Abstractions" />
+    <PackageReference Include="AdaskoTheBeAsT.Storage.Abstractions" Version="$(AdaskoStoragePackageVersion)" />
   </ItemGroup>
 
   <ItemGroup>

@@ -113,7 +113,7 @@ This repository ships ready-made UI packages (`@adaskothebeast/upload-client`, `
    npm run start:react
    ```
 
-In your own app, import `BufferedUpload` and `MultipartUpload` from `@adaskothebeast/angular/upload` or `@adaskothebeast/react/upload` and pass your endpoint URL, hub URL, and optional `accessToken` callback.
+In your own app, import `BufferedUpload`, `MultipartUpload`, `AsyncUpload`, or `HybridUpload` from `@adaskothebeast/angular/upload` or `@adaskothebeast/react/upload` and pass your endpoint URL, hub URL, and optional `accessToken` callback.
 
 ## ⚠️ Notes for Production Scale-Out
 

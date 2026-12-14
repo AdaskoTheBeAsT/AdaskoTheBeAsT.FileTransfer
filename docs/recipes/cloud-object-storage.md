@@ -10,67 +10,96 @@
 
 ## 📦 Pick Your Package(s)
 
+Cloud storage providers ship in the standalone Layer 0 **`AdaskoTheBeAsT.Storage.*`** packages and bridge into `AddFileTransfer(...)` via `AddNamedStorageTarget`:
+
 ```powershell
 # Pick only the cloud SDK(s) your app uses:
-dotnet add package AdaskoTheBeAsT.FileTransfer.Storage.AzureBlob --version 1.0.0
-dotnet add package AdaskoTheBeAsT.FileTransfer.Storage.S3 --version 1.0.0
-dotnet add package AdaskoTheBeAsT.FileTransfer.Storage.GoogleCloud --version 1.0.0
+dotnet add package AdaskoTheBeAsT.Storage.AzureBlob --version 1.0.0
+dotnet add package AdaskoTheBeAsT.Storage.AwsS3 --version 1.0.0
+dotnet add package AdaskoTheBeAsT.Storage.GoogleCloud --version 1.0.0
 ```
 
 ## 🪣 Azure Blob Storage
 
 ```csharp
-using AdaskoTheBeAsT.FileTransfer.Storage.AzureBlob;
+using AdaskoTheBeAsT.FileTransfer.DependencyInjection;
+using AdaskoTheBeAsT.Storage.AzureBlob;
 using Azure.Identity;
-using Azure.Storage.Blobs;
 
-var container = new BlobContainerClient(
-    new Uri("https://myaccount.blob.core.windows.net/uploads"),
-    new DefaultAzureCredential());
+var credential = new DefaultAzureCredential();
+
+builder.Services.AddStorageAzureBlob(o =>
+{
+    o.StoreName = "blobs";
+    o.ServiceUri = "https://myaccount.blob.core.windows.net";
+    o.ContainerName = "uploads";
+    o.Prefix = "incoming/";
+    o.Credential = credential;
+});
+
+builder.Services.AddStorageAzureBlob(o =>
+{
+    o.StoreName = "replica";
+    o.ServiceUri = "https://myreplica.blob.core.windows.net";
+    o.ContainerName = "uploads";
+    o.Prefix = "incoming/";
+    o.Credential = credential;
+});
 
 builder.Services.AddFileTransfer(ft => ft
-    // Registers BOTH upload ("blobs") and download ("blobs"):
-    .AddAzureBlobTarget("blobs", container, prefix: "incoming/")
+    // Bridges BOTH upload ("blobs") and download ("blobs"):
+    .AddNamedStorageTarget("blobs")
     // Or split into write-only ingest & read-only replica:
-    .AddAzureBlobUploadTarget("ingest", container, prefix: "incoming/")
-    .AddAzureBlobDownloadTarget("replica", replicaContainer, prefix: "incoming/"));
+    .AddNamedStorageTarget("ingest", storeName: "blobs", enableUpload: true, enableDownload: false)
+    .AddNamedStorageTarget("replica", enableUpload: false, enableDownload: true));
 ```
 
 - 🔒 **Create guard:** `If-None-Match: *` (`overwrite: false`) with detected MIME `Content-Type`.
+- ⚡ **Extra capabilities:** Exposes `IServerSideCopyStorage` (zero-egress Mode 2A/2B promotion), `IObjectTagStorage`, and `IPresignedUploadStorage` (Mode 3 direct uploads).
 - ↩️ **Rollback:** Conditional delete matched to the confirmed ETag.
 
 ## 🪣 AWS S3, Cloudflare R2 & MinIO
 
 ```csharp
-using AdaskoTheBeAsT.FileTransfer.Storage.S3;
-using Amazon.S3;
+using AdaskoTheBeAsT.FileTransfer.DependencyInjection;
+using AdaskoTheBeAsT.Storage.AwsS3;
 
-// Register IAmazonS3 as usual (AWS SDK default credentials, R2 endpoint, or MinIO):
-builder.Services.AddSingleton<IAmazonS3>(_ => new AmazonS3Client(
-    new AmazonS3Config
-    {
-        ServiceURL = "https://<accountid>.r2.cloudflarestorage.com", // Omit for native AWS S3
-        ForcePathStyle = true, // Required for MinIO
-    }));
+builder.Services.AddStorageAwsS3(o =>
+{
+    o.StoreName = "s3";
+    o.BucketName = "my-private-uploads";
+    o.Prefix = "incoming/";
+    // For native AWS S3, set Region (and omit ServiceUrl / ForcePathStyle to use the default AWS credential chain).
+    // For Cloudflare R2 or MinIO, set ServiceUrl (and ForcePathStyle = true for MinIO):
+    o.ServiceUrl = "https://<accountid>.r2.cloudflarestorage.com";
+    o.ForcePathStyle = true;
+});
 
 builder.Services.AddFileTransfer(ft => ft
-    .AddS3Target("s3", bucket: "my-private-uploads", prefix: "incoming/"));
+    .AddNamedStorageTarget("s3"));
 ```
 
 - 🔒 **Create guard:** `If-None-Match: *` on both single `PutObject` and 8 MiB sequential multipart completion.
+- ⚡ **Extra capabilities:** Exposes `IServerSideCopyStorage`, `IObjectTagStorage`, and `IPresignedUploadStorage`.
 - ↩️ **Rollback:** ETag-matched delete + automatic `AbortMultipartUpload` on failure. Add a bucket lifecycle rule to clean up abandoned multipart uploads if a host crashes mid-write.
-- 🧪 **Verify live endpoints:** See [Storage Provider Notes](../storage-providers.md#test-aws-s3-r2-and-minio-separately) to run the `Category=LiveS3` contract suite independently against AWS S3, R2, and MinIO.
+- 🧪 **Verify live endpoints:** See [Storage Provider Notes](../storage-providers.md#test-aws-s3-r2-and-minio-separately) and the `AdaskoTheBeAsT.Storage` repository to run S3/R2/MinIO contract checks.
 
 ## 🪣 Google Cloud Storage
 
 ```csharp
-using AdaskoTheBeAsT.FileTransfer.Storage.GoogleCloud;
-using Google.Cloud.Storage.V1;
+using AdaskoTheBeAsT.FileTransfer.DependencyInjection;
+using AdaskoTheBeAsT.Storage.GoogleCloud;
 
-builder.Services.AddSingleton(_ => StorageClient.Create());
+builder.Services.AddStorageGoogleCloud(o =>
+{
+    o.StoreName = "gcs";
+    o.BucketName = "my-private-gcs-bucket";
+    o.Prefix = "incoming/";
+    // Uses Application Default Credentials unless CredentialsPath is specified.
+});
 
 builder.Services.AddFileTransfer(ft => ft
-    .AddGoogleCloudTarget("gcs", bucket: "my-private-gcs-bucket", prefix: "incoming/"));
+    .AddNamedStorageTarget("gcs"));
 ```
 
 - 🔒 **Create guard:** `ifGenerationMatch=0` guarantees create-only semantics.

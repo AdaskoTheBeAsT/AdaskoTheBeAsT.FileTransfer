@@ -13,7 +13,7 @@
   </ItemGroup>
 
   <ItemGroup Condition="'$(UseLocalStorageProjects)' != 'true'">
-    <PackageReference Include="AdaskoTheBeAsT.Storage.Abstractions" />
+    <PackageReference Include="AdaskoTheBeAsT.Storage.Abstractions" Version="$(AdaskoStoragePackageVersion)" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(UseLocalMessagingProjects)' == 'true'">
@@ -22,8 +22,8 @@
   </ItemGroup>
 
   <ItemGroup Condition="'$(UseLocalMessagingProjects)' != 'true'">
-    <PackageReference Include="AdaskoTheBeAsT.Messaging.Abstractions" />
-    <PackageReference Include="AdaskoTheBeAsT.Messaging.Webhook" />
+    <PackageReference Include="AdaskoTheBeAsT.Messaging.Abstractions" Version="$(AdaskoMessagingPackageVersion)" />
+    <PackageReference Include="AdaskoTheBeAsT.Messaging.Webhook" Version="$(AdaskoMessagingPackageVersion)" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(UseLocalFileScanProjects)' == 'true'">
@@ -31,7 +31,7 @@
   </ItemGroup>
 
   <ItemGroup Condition="'$(UseLocalFileScanProjects)' != 'true'">
-    <PackageReference Include="AdaskoTheBeAsT.FileScan.Contracts" />
+    <PackageReference Include="AdaskoTheBeAsT.FileScan.Contracts" Version="$(AdaskoFileScanPackageVersion)" />
   </ItemGroup>
 
   <ItemGroup>

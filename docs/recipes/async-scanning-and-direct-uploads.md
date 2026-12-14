@@ -28,14 +28,22 @@ builder.Services.AddFileTransfer(ft => ft
         o.MaxConcurrentWorkers = 4;
         o.QuarantineReaperInterval = TimeSpan.FromMinutes(5);
     })
-    .AddStaging("shared", new UploadStagingOptions { ComputeSha256 = true })
+    .AddStaging("shared", new UploadStagingOptions
+    {
+        Directory = "/var/uploads/staging",
+        ComputeSha256 = true,
+    })
     .AddBufferedFormSource("buffered")
     .AddStreamingMultipartSource("streaming")
     .AddPipeline("documents", p => p
         .UseStaging("shared")
         .AllowMimeTypes("application/pdf", "image/png", "image/jpeg")
         .UseLibmagicMimeDetector()
-        .UseFileScanScanner(s => s.BaseAddress = new Uri("https://filescan.internal")))
+        .UseFileScanScanner(new FileScanUploadScannerOptions
+        {
+            Url = "https://filescan.internal",
+            MaximumFileBytes = 100L * 1024 * 1024,
+        }))
     .AddDirectoryTarget("quarantine", "/var/uploads/quarantine")
     .AddDirectoryTarget("final", "/var/uploads/final"));
 
@@ -82,7 +90,7 @@ builder.Services.AddDapperUploadJobStore(
         options.SchemaName = "uploads";
         options.JobsTableName = "upload_jobs";
         options.QuarantineKeysTableName = "upload_job_quarantine_keys";
-        options.MaxCasRetries = 12;
+        options.MaxOptimisticConcurrencyRetries = 12;
     });
 
 var app = builder.Build();
@@ -141,10 +149,10 @@ if (isAsyncUploadAccepted(response)) {
 }
 ```
 
-React (`@adaskothebeast/upload-react`):
+React (`@adaskothebeast/react/upload`):
 
 ```tsx
-import { AsyncUpload, HybridUpload } from '@adaskothebeast/upload-react';
+import { AsyncUpload, HybridUpload } from '@adaskothebeast/react/upload';
 
 <AsyncUpload
   url="/uploads/async"
@@ -164,9 +172,10 @@ import { AsyncUpload, HybridUpload } from '@adaskothebeast/upload-react';
 />
 ```
 
-Angular (`@adaskothebeast/upload-angular`):
+Angular (`@adaskothebeast/angular/upload`):
 
 ```html
+<!-- Import AsyncUpload and HybridUpload from '@adaskothebeast/angular/upload' -->
 <adasko-async-upload
   [options]="{ url: '/uploads/async', hubUrl: '/hubs/uploads', cancelUrlTemplate: '/uploads/{jobId}/cancel', accessToken: token }"
   (accepted)="onAccepted($event)"
@@ -185,20 +194,23 @@ Angular (`@adaskothebeast/upload-angular`):
 Scanners implementing `IDetailedUploadScanner` (including `CompositeUploadScanner`, `FileScanUploadScanner`, and `FileScanEngineUploadScanner`) return structured `UploadScanResult` metadata containing per-engine `UploadScanEngineOutcome` records (engine name, version, verdict, duration, and matched `UploadScanFinding` signatures/rules).
 
 - On **clean** uploads, `ValidatedUpload.ScanResult` carries the full multi-engine audit trail without breaking existing `IUploadScanner` implementations.
-- On **rejected** uploads (`MalwareDetected` or `ScanIncomplete`), `UploadRejectedException.ScanResult` exposes the structured verdict while `FormatSummary()` produces a concise safe diagnostic summary stored on `UploadJobFile.ScannerDetail`.
+- On **rejected** uploads (`UploadError.Malware` or `UploadError.ScanIncomplete`), `UploadRejectedException.ScanResult` exposes the structured verdict while `FormatSummary()` produces a concise safe diagnostic summary stored on `UploadJobFile.ScannerDetail`.
 
 ```csharp
 try
 {
-    var validated = await pipeline.ValidateAsync(candidate, cancellationToken: ct);
-    foreach (var engine in validated.ScanResult?.Engines ?? [])
+    var batch = await pipeline.RunAsync(receiveAsync, storage, limits, cancellationToken: ct);
+    foreach (var stored in batch.Files)
     {
-        logger.LogInformation(
-            "Engine {Engine} ({Version}) => {Verdict} in {DurationMs}ms",
-            engine.EngineName,
-            engine.EngineVersion,
-            engine.Verdict,
-            engine.Duration?.TotalMilliseconds);
+        foreach (var engine in stored.File.ScanResult?.EffectiveEngines ?? [])
+        {
+            logger.LogInformation(
+                "Engine {Engine} ({Version}) => {Verdict} in {DurationMs}ms",
+                engine.EngineName,
+                engine.EngineVersion,
+                engine.Verdict,
+                engine.Duration.TotalMilliseconds);
+        }
     }
 }
 catch (UploadRejectedException ex) when (ex.ScanResult is not null)
@@ -277,6 +289,7 @@ var app = builder.Build();
 
 app.MapDirectUploadNegotiation("/uploads/direct/negotiate", o =>
 {
+    o.PipelineName = "documents";
     o.QuarantineTargetName = "s3-quarantine";
     o.DestinationTargetName = "s3-final";
     o.AuthorizationPolicy = "upload";

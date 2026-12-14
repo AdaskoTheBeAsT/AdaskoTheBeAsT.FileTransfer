@@ -10,12 +10,14 @@
 
 ## 📦 Pick Your Package(s)
 
+Cloud drive providers ship in the standalone Layer 0 **`AdaskoTheBeAsT.Storage.*`** packages and bridge into `AddFileTransfer(...)` via `AddNamedStorageTarget`:
+
 ```powershell
-dotnet add package AdaskoTheBeAsT.FileTransfer.Storage.SharePoint --version 1.0.0
-dotnet add package AdaskoTheBeAsT.FileTransfer.Storage.OneDrive --version 1.0.0
-dotnet add package AdaskoTheBeAsT.FileTransfer.Storage.GoogleDrive --version 1.0.0
-dotnet add package AdaskoTheBeAsT.FileTransfer.Storage.Dropbox --version 1.0.0
-dotnet add package AdaskoTheBeAsT.FileTransfer.Storage.Box --version 1.0.0
+dotnet add package AdaskoTheBeAsT.Storage.SharePoint --version 1.0.0
+dotnet add package AdaskoTheBeAsT.Storage.OneDrive --version 1.0.0
+dotnet add package AdaskoTheBeAsT.Storage.GoogleDrive --version 1.0.0
+dotnet add package AdaskoTheBeAsT.Storage.Dropbox --version 1.0.0
+dotnet add package AdaskoTheBeAsT.Storage.Box --version 1.0.0
 ```
 
 ## 🗂️ SharePoint (Microsoft Graph)
@@ -23,13 +25,19 @@ dotnet add package AdaskoTheBeAsT.FileTransfer.Storage.Box --version 1.0.0
 Supply the Microsoft Graph **drive ID** (not the site ID) and ensure the target folder already exists:
 
 ```csharp
-using AdaskoTheBeAsT.FileTransfer.Storage.SharePoint;
+using AdaskoTheBeAsT.FileTransfer.DependencyInjection;
+using AdaskoTheBeAsT.Storage.SharePoint;
+
+builder.Services.AddStorageSharePoint(
+    sp => sp.GetRequiredService<ISharePointStorageClient>(),
+    o =>
+    {
+        o.StoreName = "archive";
+        o.Folder = "Incoming";
+    });
 
 builder.Services.AddFileTransfer(ft => ft
-    .AddSharePointTarget(
-        "archive",
-        sp => sp.GetRequiredService<ISharePointStorageClient>(),
-        folder: "Incoming"));
+    .AddNamedStorageTarget("archive"));
 ```
 
 - 🔒 **Create guard:** `conflictBehavior: fail` + exact staged byte length.
@@ -38,27 +46,39 @@ builder.Services.AddFileTransfer(ft => ft
 ## ☁️ Microsoft OneDrive (Personal & Business)
 
 ```csharp
-using AdaskoTheBeAsT.FileTransfer.Storage.OneDrive;
+using AdaskoTheBeAsT.FileTransfer.DependencyInjection;
+using AdaskoTheBeAsT.Storage.OneDrive;
 using Azure.Identity;
 
+builder.Services.AddStorageOneDrive(
+    _ => new DefaultAzureCredential(),
+    o =>
+    {
+        o.StoreName = "onedrive";
+        o.Target = OneDriveDriveTarget.User("alice@contoso.com"); // Or OneDriveDriveTarget.Me() / .Drive(driveId)
+        o.Folder = "Incoming";
+    });
+
 builder.Services.AddFileTransfer(ft => ft
-    .AddOneDriveTarget(
-        "onedrive",
-        _ => new DefaultAzureCredential(),
-        OneDriveDriveTarget.User("alice@contoso.com"), // Or OneDriveDriveTarget.Me() / .Drive(driveId)
-        folder: "Incoming"));
+    .AddNamedStorageTarget("onedrive"));
 ```
 
 ## 📁 Google Drive (My Drive & Shared Drives)
 
 ```csharp
-using AdaskoTheBeAsT.FileTransfer.Storage.GoogleDrive;
+using AdaskoTheBeAsT.FileTransfer.DependencyInjection;
+using AdaskoTheBeAsT.Storage.GoogleDrive;
+
+builder.Services.AddStorageGoogleDrive(
+    ct => tokenService.GetGoogleDriveTokenAsync(ct),
+    o =>
+    {
+        o.StoreName = "gdrive";
+        o.FolderId = "1A2B3C_target_folder_id";
+    });
 
 builder.Services.AddFileTransfer(ft => ft
-    .AddGoogleDriveTarget(
-        "gdrive",
-        accessToken: ct => tokenService.GetGoogleDriveTokenAsync(ct),
-        folderId: "1A2B3C_target_folder_id"));
+    .AddNamedStorageTarget("gdrive"));
 ```
 
 - 🔒 **Create guard:** Pre-generates a unique Drive file ID and streams 8 MiB resumable chunks (`supportsAllDrives=true`).
@@ -67,13 +87,18 @@ builder.Services.AddFileTransfer(ft => ft
 ## 📦 Dropbox
 
 ```csharp
-using AdaskoTheBeAsT.FileTransfer.Storage.Dropbox;
+using AdaskoTheBeAsT.FileTransfer.DependencyInjection;
+using AdaskoTheBeAsT.Storage.Dropbox;
+
+builder.Services.AddStorageDropbox(new DropboxStorageOptions
+{
+    StoreName = "dropbox",
+    Folder = "/incoming",
+    AccessTokenProvider = ct => tokenService.GetDropboxTokenAsync(ct),
+});
 
 builder.Services.AddFileTransfer(ft => ft
-    .AddDropboxTarget(
-        "dropbox",
-        accessToken: ct => tokenService.GetDropboxTokenAsync(ct),
-        folder: "/incoming"));
+    .AddNamedStorageTarget("dropbox"));
 ```
 
 - 🔒 **Create guard:** Upload session committed with `mode: add` and `strict_conflict: true` (no silent auto-rename).
@@ -82,20 +107,25 @@ builder.Services.AddFileTransfer(ft => ft
 ## 📦 Box
 
 ```csharp
-using AdaskoTheBeAsT.FileTransfer.Storage.Box;
+using AdaskoTheBeAsT.FileTransfer.DependencyInjection;
+using AdaskoTheBeAsT.Storage.Box;
+
+builder.Services.AddStorageBox(new BoxStorageOptions
+{
+    StoreName = "box",
+    FolderId = "123456789",
+    AccessTokenProvider = ct => tokenService.GetBoxTokenAsync(ct),
+});
 
 builder.Services.AddFileTransfer(ft => ft
-    .AddBoxTarget(
-        "box",
-        accessToken: ct => tokenService.GetBoxTokenAsync(ct),
-        folderId: "123456789"));
+    .AddNamedStorageTarget("box"));
 ```
 
 - ⚡ **Smart upload sizing:** Uses direct multipart for files under `20 MiB` and SHA-1 chunked upload sessions for files `>= 20 MiB`.
 - 🌊 **Download handling:** Honors `202 Retry-After` readiness responses and follows `302` download redirects without leaking the Box bearer token.
 
-## ⚠️ Redirect Safety When Constructing Adapters Manually
+## ⚠️ Redirect Safety When Constructing Stores Manually
 
-The `Add*Target` DI helpers automatically register a named `HttpClient` with `AllowAutoRedirect = false` and `UseCookies = false`. If you construct `OneDriveUploadStorage`, `GoogleDriveUploadStorage`, `DropboxUploadStorage`, or `BoxUploadStorage` manually, **always pass an `HttpClient` with automatic redirects disabled** so bearer tokens are never leaked to external redirect targets.
+The `AddStorage*` DI helpers automatically register a named `HttpClient` via `HttpStorageHelper.CreateSafeHttpHandler()` with `AllowAutoRedirect = false` and `UseCookies = false`. If you construct `OneDriveStorage`, `GoogleDriveStorage`, `DropboxStorage`, or `BoxStorage` manually, **always pass an `HttpClient` with automatic redirects disabled** so bearer tokens are never leaked to external redirect targets.
 
 [⬅️ Cookbook Index](README.md) · [Next: 🔌 Enterprise Protocols & Shares ➡️](enterprise-protocols-and-shares.md)

@@ -10,7 +10,6 @@
     <File Path="coverage.settings.xml" />
     <File Path="DeterministicBuild.targets" />
     <File Path="Directory.Build.props" />
-    <File Path="Directory.Packages.props" />
     <File Path="format.ps1" />
     <File Path="Directory.Build.targets" />
     <File Path="global.json" />
