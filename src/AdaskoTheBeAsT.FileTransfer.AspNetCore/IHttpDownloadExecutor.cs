@@ -34,26 +34,64 @@ internal sealed class HttpDownloadExecutor : IHttpDownloadExecutor
 
         var storage = ResolveStorage(context.RequestServices, options.TargetName);
 
-        var requestAborted = context.RequestAborted;
-        using var linked = cancellationToken.CanBeCanceled && requestAborted.CanBeCanceled &&
-                           cancellationToken != requestAborted
-            ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, requestAborted)
-            : null;
-        var token = linked?.Token ?? (cancellationToken.CanBeCanceled ? cancellationToken : requestAborted);
+        var (token, linked) = ResolveEffectiveToken(cancellationToken, context.RequestAborted);
+        using (linked)
+        {
+            var isHead = HttpMethods.IsHead(context.Request.Method);
+            var download = await OpenDownloadAsync(storage, context.Request, options, isHead, token)
+                .ConfigureAwait(false);
 
-        var isHead = HttpMethods.IsHead(context.Request.Method);
+            await using (download.ConfigureAwait(false))
+            {
+                if (ApplyMetadataHeadersAndCheckNotModified(context, options, download))
+                {
+                    return;
+                }
+
+                ApplyPayloadHeadersAndStatus(context.Response, options, download);
+                if (isHead)
+                {
+                    return;
+                }
+
+                context.Features.Get<IHttpResponseBodyFeature>()?.DisableBuffering();
+                await StreamToResponseAsync(download.Content, context.Response.Body, progress, token)
+                    .ConfigureAwait(false);
+            }
+        }
+    }
+
+    private static (CancellationToken Token, CancellationTokenSource? Linked) ResolveEffectiveToken(
+        CancellationToken cancellationToken,
+        CancellationToken requestAborted)
+    {
+        if (cancellationToken.CanBeCanceled && requestAborted.CanBeCanceled && cancellationToken != requestAborted)
+        {
+            var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, requestAborted);
+            return (linked.Token, linked);
+        }
+
+        return (cancellationToken.CanBeCanceled ? cancellationToken : requestAborted, null);
+    }
+
+    private static async Task<DownloadResult> OpenDownloadAsync(
+        IDownloadStorage storage,
+        HttpRequest request,
+        DownloadExecutionOptions options,
+        bool isHead,
+        CancellationToken token)
+    {
         var requestedRange = options.EnableRangeProcessing && !isHead
-            ? DownloadHttpHeaderHelper.ParseSingleByteRange(context.Request)
+            ? DownloadHttpHeaderHelper.ParseSingleByteRange(request)
             : null;
         var ifRangeTag = requestedRange.HasValue
-            ? DownloadHttpHeaderHelper.ParseIfRangeEntityTag(context.Request)
+            ? DownloadHttpHeaderHelper.ParseIfRangeEntityTag(request)
             : null;
-        var effectiveIfMatch = options.IfMatch ?? DownloadHttpHeaderHelper.ParseIfMatch(context.Request);
+        var effectiveIfMatch = options.IfMatch ?? DownloadHttpHeaderHelper.ParseIfMatch(request);
 
-        DownloadResult download;
         try
         {
-            download = await OpenWithRangeFallbackAsync(
+            return await OpenWithRangeFallbackAsync(
                 storage,
                 options.Id,
                 requestedRange,
@@ -65,66 +103,68 @@ internal sealed class HttpDownloadExecutor : IHttpDownloadExecutor
         {
             throw new DownloadFailedException(DownloadError.InvalidRequest, "Invalid file identifier.", ex);
         }
+    }
 
-        await using (download.ConfigureAwait(false))
+    private static bool ApplyMetadataHeadersAndCheckNotModified(
+        HttpContext context,
+        DownloadExecutionOptions options,
+        DownloadResult download)
+    {
+        var formattedETag = DownloadHttpHeaderHelper.FormatEntityTag(download.Version);
+        var response = context.Response;
+
+        response.Headers.XContentTypeOptions = "nosniff";
+        if (!string.IsNullOrWhiteSpace(options.CacheControl))
         {
-            var formattedETag = DownloadHttpHeaderHelper.FormatEntityTag(download.Version);
-            var response = context.Response;
+            response.Headers.CacheControl = options.CacheControl;
+        }
 
-            response.Headers.XContentTypeOptions = "nosniff";
-            if (!string.IsNullOrWhiteSpace(options.CacheControl))
-            {
-                response.Headers.CacheControl = options.CacheControl;
-            }
+        if (formattedETag is not null)
+        {
+            response.Headers.ETag = formattedETag.ToString();
+        }
 
-            if (formattedETag is not null)
-            {
-                response.Headers.ETag = formattedETag.ToString();
-            }
+        if (download.LastModified is { } lastModified)
+        {
+            response.GetTypedHeaders().LastModified = lastModified;
+        }
 
-            if (download.LastModified is { } lastModified)
-            {
-                response.GetTypedHeaders().LastModified = lastModified;
-            }
+        if (formattedETag is not null &&
+            DownloadHttpHeaderHelper.MatchesIfNoneMatch(context.Request, formattedETag))
+        {
+            response.StatusCode = StatusCodes.Status304NotModified;
+            return true;
+        }
 
-            if (formattedETag is not null &&
-                DownloadHttpHeaderHelper.MatchesIfNoneMatch(context.Request, formattedETag))
-            {
-                response.StatusCode = StatusCodes.Status304NotModified;
-                return;
-            }
+        return false;
+    }
 
-            response.ContentType = DownloadHttpHeaderHelper.SanitizeContentType(
-                options.ContentType ?? download.ContentType);
-            response.Headers.ContentDisposition = DownloadHttpHeaderHelper.BuildContentDisposition(
-                options.FileName,
-                options.Inline);
-            response.Headers.AcceptRanges = options.EnableRangeProcessing && download.SupportsRange ? "bytes" : "none";
+    private static void ApplyPayloadHeadersAndStatus(
+        HttpResponse response,
+        DownloadExecutionOptions options,
+        DownloadResult download)
+    {
+        response.ContentType = DownloadHttpHeaderHelper.SanitizeContentType(
+            options.ContentType ?? download.ContentType);
+        response.Headers.ContentDisposition = DownloadHttpHeaderHelper.BuildContentDisposition(
+            options.FileName,
+            options.Inline);
+        response.Headers.AcceptRanges = options.EnableRangeProcessing && download.SupportsRange ? "bytes" : "none";
 
-            if (download.ContentRange is { } contentRange)
-            {
-                response.StatusCode = StatusCodes.Status206PartialContent;
-                response.Headers.ContentRange = string.Create(
-                    CultureInfo.InvariantCulture,
-                    $"bytes {contentRange.From}-{contentRange.To}/{contentRange.TotalLength}");
-                response.ContentLength = contentRange.Length;
-            }
-            else
-            {
-                response.StatusCode = StatusCodes.Status200OK;
-                if (download.Length.HasValue)
-                {
-                    response.ContentLength = download.Length.Value;
-                }
-            }
+        if (download.ContentRange is { } contentRange)
+        {
+            response.StatusCode = StatusCodes.Status206PartialContent;
+            response.Headers.ContentRange = string.Create(
+                CultureInfo.InvariantCulture,
+                $"bytes {contentRange.From}-{contentRange.To}/{contentRange.TotalLength}");
+            response.ContentLength = contentRange.Length;
+            return;
+        }
 
-            if (isHead)
-            {
-                return;
-            }
-
-            context.Features.Get<IHttpResponseBodyFeature>()?.DisableBuffering();
-            await StreamToResponseAsync(download.Content, response.Body, progress, token).ConfigureAwait(false);
+        response.StatusCode = StatusCodes.Status200OK;
+        if (download.Length.HasValue)
+        {
+            response.ContentLength = download.Length.Value;
         }
     }
 

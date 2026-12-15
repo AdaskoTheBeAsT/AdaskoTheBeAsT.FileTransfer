@@ -73,74 +73,11 @@ public sealed class CompositeUploadStorage : IUploadStorage
             throw new ArgumentException("Configure at least one storage target.", nameof(targets));
         }
 
-        var byName = new Dictionary<string, IUploadStorage>(list.Length, StringComparer.Ordinal);
-        var primaryIndex = -1;
-        for (var i = 0; i < list.Length; i++)
-        {
-            var entry = list[i] ?? throw new ArgumentException(
-                "Configured storage targets cannot contain null entries.",
-                nameof(targets));
-            ArgumentException.ThrowIfNullOrWhiteSpace(entry.Name);
-            ArgumentNullException.ThrowIfNull(entry.Storage);
-            if (!byName.TryAdd(entry.Name, entry.Storage))
-            {
-                throw new ArgumentException($"Duplicate storage target name '{entry.Name}'.", nameof(targets));
-            }
-
-            if (entry.IsPrimary)
-            {
-                if (primaryIndex >= 0)
-                {
-                    throw new ArgumentException(
-                        "At most one storage target can be marked as primary.",
-                        nameof(targets));
-                }
-
-                primaryIndex = i;
-            }
-        }
+        var (byName, primaryIndex) = ValidateAndIndexTargets(list);
 
         var effectiveOptions = options ?? new CompositeUploadStorageOptions();
-        if (!Enum.IsDefined(effectiveOptions.ExecutionMode))
-        {
-            throw new ArgumentOutOfRangeException(nameof(options), "Unsupported execution mode.");
-        }
-
-        if (!Enum.IsDefined(effectiveOptions.WritePolicy))
-        {
-            throw new ArgumentOutOfRangeException(nameof(options), "Unsupported write policy.");
-        }
-
-        if (effectiveOptions.RollbackTimeout <= TimeSpan.Zero)
-        {
-            throw new ArgumentOutOfRangeException(nameof(options), "RollbackTimeout must be positive.");
-        }
-
-        int requiredCount;
-        if (effectiveOptions.WritePolicy == UploadStorageWritePolicy.Quorum)
-        {
-            requiredCount = effectiveOptions.MinimumSucceededTargets ?? ((list.Length / 2) + 1);
-            if (requiredCount < 1 || requiredCount > list.Length)
-            {
-                throw new ArgumentOutOfRangeException(
-                    nameof(options),
-                    $"MinimumSucceededTargets must be between 1 and {list.Length} for Quorum write policy.");
-            }
-        }
-        else
-        {
-            if (effectiveOptions.MinimumSucceededTargets.HasValue)
-            {
-                ArgumentOutOfRangeException.ThrowIfNegativeOrZero(effectiveOptions.MinimumSucceededTargets.Value);
-                ArgumentOutOfRangeException.ThrowIfGreaterThan(
-                    effectiveOptions.MinimumSucceededTargets.Value,
-                    list.Length);
-            }
-
-            requiredCount = effectiveOptions.WritePolicy == UploadStorageWritePolicy.AllMustSucceed
-                ? list.Length
-                : 1;
-        }
+        ValidateOptions(effectiveOptions);
+        var requiredCount = ResolveRequiredSuccessCount(effectiveOptions, list.Length);
 
         _targets = list;
         _targetsByName = byName;
@@ -207,27 +144,7 @@ public sealed class CompositeUploadStorage : IUploadStorage
         ArgumentNullException.ThrowIfNull(receipt);
         cancellationToken.ThrowIfCancellationRequested();
 
-        var work = new List<(string Name, IUploadStorage Storage, StorageReceipt TargetReceipt)>(_targets.Length);
-        if (receipt.Targets is { Count: > 0 } targetReceipts)
-        {
-            for (var i = 0; i < targetReceipts.Count; i++)
-            {
-                var item = targetReceipts[i];
-                if (item.Succeeded && item.Receipt is not null &&
-                    _targetsByName.TryGetValue(item.TargetName, out var storage))
-                {
-                    work.Add((item.TargetName, storage, item.Receipt));
-                }
-            }
-        }
-        else
-        {
-            for (var i = 0; i < _targets.Length; i++)
-            {
-                work.Add((_targets[i].Name, _targets[i].Storage, receipt));
-            }
-        }
-
+        var work = BuildDeleteWorkItems(receipt);
         if (work.Count == 0)
         {
             return;
@@ -235,68 +152,169 @@ public sealed class CompositeUploadStorage : IUploadStorage
 
         if (_executionMode == UploadExecutionMode.Parallel && work.Count > 1)
         {
-            var tasks = new Task<Exception?>[work.Count];
-            for (var i = 0; i < work.Count; i++)
-            {
-                var entry = work[i];
-                tasks[i] = Task.Run(
-                    async () =>
-                    {
-                        try
-                        {
-                            await entry.Storage.DeleteAsync(entry.TargetReceipt, cancellationToken)
-                                .ConfigureAwait(false);
-                            return null;
-                        }
-                        catch (Exception ex)
-                        {
-                            return (Exception)new IOException(
-                                $"Could not delete upload '{entry.TargetReceipt.Id}' from storage target '{entry.Name}'.",
-                                ex);
-                        }
-                    },
-                    CancellationToken.None);
-            }
-
-            var results = await Task.WhenAll(tasks).ConfigureAwait(false);
-            var errors = new List<Exception>();
-            for (var i = 0; i < results.Length; i++)
-            {
-                if (results[i] is { } error)
-                {
-                    errors.Add(error);
-                }
-            }
-
-            if (errors.Count > 0)
-            {
-                throw new AggregateException("Could not delete upload from one or more storage targets.", errors);
-            }
-
+            await DeleteParallelAsync(work, cancellationToken).ConfigureAwait(false);
             return;
         }
 
+        await DeleteSequentialAsync(work, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static (Dictionary<string, IUploadStorage> ByName, int PrimaryIndex) ValidateAndIndexTargets(
+        UploadStorageTarget[] targets)
+    {
+        var byName = new Dictionary<string, IUploadStorage>(targets.Length, StringComparer.Ordinal);
+        var primaryIndex = -1;
+        for (var i = 0; i < targets.Length; i++)
+        {
+            var entry = targets[i] ?? throw new ArgumentException(
+                "Configured storage targets cannot contain null entries.",
+                nameof(targets));
+            ArgumentException.ThrowIfNullOrWhiteSpace(entry.Name);
+            ArgumentNullException.ThrowIfNull(entry.Storage);
+            if (!byName.TryAdd(entry.Name, entry.Storage))
+            {
+                throw new ArgumentException($"Duplicate storage target name '{entry.Name}'.", nameof(targets));
+            }
+
+            if (entry.IsPrimary)
+            {
+                if (primaryIndex >= 0)
+                {
+                    throw new ArgumentException(
+                        "At most one storage target can be marked as primary.",
+                        nameof(targets));
+                }
+
+                primaryIndex = i;
+            }
+        }
+
+        return (byName, primaryIndex);
+    }
+
+    private static void ValidateOptions(CompositeUploadStorageOptions options)
+    {
+        if (!Enum.IsDefined(options.ExecutionMode))
+        {
+            throw new ArgumentOutOfRangeException(nameof(options), "Unsupported execution mode.");
+        }
+
+        if (!Enum.IsDefined(options.WritePolicy))
+        {
+            throw new ArgumentOutOfRangeException(nameof(options), "Unsupported write policy.");
+        }
+
+        if (options.RollbackTimeout <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(options), "RollbackTimeout must be positive.");
+        }
+    }
+
+    private static int ResolveRequiredSuccessCount(
+        CompositeUploadStorageOptions options,
+        int targetCount)
+    {
+        if (options.WritePolicy == UploadStorageWritePolicy.Quorum)
+        {
+            var quorumCount = options.MinimumSucceededTargets ?? ((targetCount / 2) + 1);
+            if (quorumCount < 1 || quorumCount > targetCount)
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(options),
+                    $"MinimumSucceededTargets must be between 1 and {targetCount} for Quorum write policy.");
+            }
+
+            return quorumCount;
+        }
+
+        if (options.MinimumSucceededTargets.HasValue)
+        {
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(options.MinimumSucceededTargets.Value);
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(options.MinimumSucceededTargets.Value, targetCount);
+        }
+
+        return options.WritePolicy == UploadStorageWritePolicy.AllMustSucceed ? targetCount : 1;
+    }
+
+    private List<(string Name, IUploadStorage Storage, StorageReceipt TargetReceipt)> BuildDeleteWorkItems(
+        StorageReceipt receipt)
+    {
+        var work = new List<(string Name, IUploadStorage Storage, StorageReceipt TargetReceipt)>(_targets.Length);
+        if (receipt.Targets is { Count: > 0 } targetReceipts)
+        {
+            foreach (var item in targetReceipts)
+            {
+                if (item.Succeeded && item.Receipt is not null &&
+                    _targetsByName.TryGetValue(item.TargetName, out var storage))
+                {
+                    work.Add((item.TargetName, storage, item.Receipt));
+                }
+            }
+
+            return work;
+        }
+
+        for (var i = 0; i < _targets.Length; i++)
+        {
+            work.Add((_targets[i].Name, _targets[i].Storage, receipt));
+        }
+
+        return work;
+    }
+
+    private static async Task DeleteParallelAsync(
+        List<(string Name, IUploadStorage Storage, StorageReceipt TargetReceipt)> work,
+        CancellationToken cancellationToken)
+    {
+        var tasks = new Task<Exception?>[work.Count];
+        for (var i = 0; i < work.Count; i++)
+        {
+            var entry = work[i];
+            tasks[i] = Task.Run(() => TryDeleteTargetAsync(entry, cancellationToken), CancellationToken.None);
+        }
+
+        var results = await Task.WhenAll(tasks).ConfigureAwait(false);
+        var errors = results.OfType<Exception>().ToList();
+        if (errors.Count > 0)
+        {
+            throw new AggregateException("Could not delete upload from one or more storage targets.", errors);
+        }
+    }
+
+    private static async Task DeleteSequentialAsync(
+        List<(string Name, IUploadStorage Storage, StorageReceipt TargetReceipt)> work,
+        CancellationToken cancellationToken)
+    {
         List<Exception>? failures = null;
         for (var i = work.Count - 1; i >= 0; i--)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var entry = work[i];
-            try
+            if (await TryDeleteTargetAsync(work[i], cancellationToken).ConfigureAwait(false) is { } failure)
             {
-                await entry.Storage.DeleteAsync(entry.TargetReceipt, cancellationToken).ConfigureAwait(false);
-            }
-            catch (Exception ex)
-            {
-                (failures ??= []).Add(
-                    new IOException(
-                        $"Could not delete upload '{entry.TargetReceipt.Id}' from storage target '{entry.Name}'.",
-                        ex));
+                (failures ??= []).Add(failure);
             }
         }
 
         if (failures is not null)
         {
             throw new AggregateException("Could not delete upload from one or more storage targets.", failures);
+        }
+    }
+
+    private static async Task<Exception?> TryDeleteTargetAsync(
+        (string Name, IUploadStorage Storage, StorageReceipt TargetReceipt) entry,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await entry.Storage.DeleteAsync(entry.TargetReceipt, cancellationToken).ConfigureAwait(false);
+            return null;
+        }
+        catch (Exception ex)
+        {
+            return new IOException(
+                $"Could not delete upload '{entry.TargetReceipt.Id}' from storage target '{entry.Name}'.",
+                ex);
         }
     }
 
@@ -369,7 +387,6 @@ public sealed class CompositeUploadStorage : IUploadStorage
         var outcomes = new TargetOutcome[_targets.Length];
         var order = BuildSequentialOrder();
         var succeededCount = 0;
-        var failedCount = 0;
 
         try
         {
@@ -377,48 +394,25 @@ public sealed class CompositeUploadStorage : IUploadStorage
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var index = order[step];
-                var target = _targets[index];
                 source.Position = origin;
-                var targetProgress = aggregator?.StartTarget(index);
-                try
+                var outcome = await StoreTargetCoreAsync(index, file, source, aggregator, cancellationToken)
+                    .ConfigureAwait(false);
+                outcomes[index] = outcome;
+                if (outcome.Succeeded)
                 {
-                    var receipt = targetProgress is null
-                        ? await target.Storage.StoreAsync(file, source, cancellationToken).ConfigureAwait(false)
-                        : await target.Storage.StoreAsync(file, source, targetProgress, cancellationToken)
-                            .ConfigureAwait(false);
-                    outcomes[index] = TargetOutcome.Success(receipt);
                     succeededCount++;
-                    aggregator?.CompleteTarget(index);
+                    continue;
                 }
-                catch (Exception ex)
+
+                var action = EvaluateSequentialFailure(index, step, order.Length, succeededCount, cancellationToken);
+                if (action == SequentialFailureAction.Rethrow)
                 {
-                    outcomes[index] = TargetOutcome.Failure(ex);
-                    failedCount++;
-                    aggregator?.FailTarget(index, ex);
+                    throw outcome.Exception!;
+                }
 
-                    if (cancellationToken.IsCancellationRequested)
-                    {
-                        throw;
-                    }
-
-                    if (_writePolicy == UploadStorageWritePolicy.AllMustSucceed)
-                    {
-                        throw;
-                    }
-
-                    if (_writePolicy == UploadStorageWritePolicy.PrimaryRequired && index == _primaryIndex)
-                    {
-                        throw;
-                    }
-
-                    if (_writePolicy == UploadStorageWritePolicy.Quorum)
-                    {
-                        var remaining = order.Length - step - 1;
-                        if (succeededCount + remaining < _requiredSuccessCount)
-                        {
-                            break;
-                        }
-                    }
+                if (action == SequentialFailureAction.StopLoop)
+                {
+                    break;
                 }
             }
 
@@ -446,7 +440,7 @@ public sealed class CompositeUploadStorage : IUploadStorage
         CancellationToken cancellationToken)
     {
         var outcomes = new TargetOutcome[_targets.Length];
-        var failedCount = 0;
+        var failedCounter = new int[1];
 
         using (var views = ConcurrentStreamViews.Create(source, _targets.Length))
         using (var siblingCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
@@ -455,42 +449,16 @@ public sealed class CompositeUploadStorage : IUploadStorage
             for (var i = 0; i < _targets.Length; i++)
             {
                 var index = i;
-                var target = _targets[index];
                 var view = views.Views[index];
                 tasks[index] = Task.Run(
-                    async () =>
-                    {
-                        var targetProgress = aggregator?.StartTarget(index);
-                        try
-                        {
-                            var receipt = targetProgress is null
-                                ? await target.Storage.StoreAsync(file, view, siblingCts.Token).ConfigureAwait(false)
-                                : await target.Storage.StoreAsync(file, view, targetProgress, siblingCts.Token)
-                                    .ConfigureAwait(false);
-                            outcomes[index] = TargetOutcome.Success(receipt);
-                            aggregator?.CompleteTarget(index);
-                        }
-                        catch (Exception ex)
-                        {
-                            outcomes[index] = TargetOutcome.Failure(ex);
-                            aggregator?.FailTarget(index, ex);
-                            var totalFailed = Interlocked.Increment(ref failedCount);
-
-                            var shouldCancelSiblings = _writePolicy switch
-                            {
-                                UploadStorageWritePolicy.AllMustSucceed => true,
-                                UploadStorageWritePolicy.PrimaryRequired => index == _primaryIndex,
-                                UploadStorageWritePolicy.Quorum =>
-                                    _targets.Length - totalFailed < _requiredSuccessCount,
-                                _ => true,
-                            };
-
-                            if (shouldCancelSiblings)
-                            {
-                                await siblingCts.CancelAsync().ConfigureAwait(false);
-                            }
-                        }
-                    },
+                    () => ExecuteParallelTargetAsync(
+                        index,
+                        file,
+                        view,
+                        aggregator,
+                        outcomes,
+                        failedCounter,
+                        siblingCts),
                     CancellationToken.None);
             }
 
@@ -498,14 +466,7 @@ public sealed class CompositeUploadStorage : IUploadStorage
             await Task.WhenAll(tasks).ConfigureAwait(false);
         }
 
-        var succeededCount = 0;
-        for (var i = 0; i < outcomes.Length; i++)
-        {
-            if (outcomes[i].Succeeded)
-            {
-                succeededCount++;
-            }
-        }
+        var succeededCount = outcomes.Count(static outcome => outcome.Succeeded);
 
         try
         {
@@ -520,6 +481,96 @@ public sealed class CompositeUploadStorage : IUploadStorage
 
         NotifyNonFatalFailures(file, outcomes);
         return BuildCompositeReceipt(outcomes);
+    }
+
+    private async Task<TargetOutcome> StoreTargetCoreAsync(
+        int index,
+        ValidatedUpload file,
+        Stream source,
+        CompositeProgressAggregator? aggregator,
+        CancellationToken cancellationToken)
+    {
+        var target = _targets[index];
+        var targetProgress = aggregator?.StartTarget(index);
+        try
+        {
+            var receipt = targetProgress is null
+                ? await target.Storage.StoreAsync(file, source, cancellationToken).ConfigureAwait(false)
+                : await target.Storage.StoreAsync(file, source, targetProgress, cancellationToken)
+                    .ConfigureAwait(false);
+            aggregator?.CompleteTarget(index);
+            return TargetOutcome.Success(receipt);
+        }
+        catch (Exception ex)
+        {
+            aggregator?.FailTarget(index, ex);
+            return TargetOutcome.Failure(ex);
+        }
+    }
+
+    private SequentialFailureAction EvaluateSequentialFailure(
+        int index,
+        int step,
+        int totalSteps,
+        int succeededCount,
+        CancellationToken cancellationToken)
+    {
+        if (cancellationToken.IsCancellationRequested
+            || _writePolicy == UploadStorageWritePolicy.AllMustSucceed
+            || (_writePolicy == UploadStorageWritePolicy.PrimaryRequired && index == _primaryIndex))
+        {
+            return SequentialFailureAction.Rethrow;
+        }
+
+        if (_writePolicy == UploadStorageWritePolicy.Quorum
+            && succeededCount + (totalSteps - step - 1) < _requiredSuccessCount)
+        {
+            return SequentialFailureAction.StopLoop;
+        }
+
+        return SequentialFailureAction.Continue;
+    }
+
+    private async Task ExecuteParallelTargetAsync(
+        int index,
+        ValidatedUpload file,
+        Stream view,
+        CompositeProgressAggregator? aggregator,
+        TargetOutcome[] outcomes,
+        int[] failedCounter,
+        CancellationTokenSource siblingCts)
+    {
+        var outcome = await StoreTargetCoreAsync(index, file, view, aggregator, siblingCts.Token)
+            .ConfigureAwait(false);
+        outcomes[index] = outcome;
+        if (outcome.Succeeded)
+        {
+            return;
+        }
+
+        var totalFailed = Interlocked.Increment(ref failedCounter[0]);
+        if (ShouldCancelParallelSiblings(index, totalFailed))
+        {
+            await siblingCts.CancelAsync().ConfigureAwait(false);
+        }
+    }
+
+    private bool ShouldCancelParallelSiblings(
+        int failedIndex,
+        int totalFailed) =>
+        _writePolicy switch
+        {
+            UploadStorageWritePolicy.AllMustSucceed => true,
+            UploadStorageWritePolicy.PrimaryRequired => failedIndex == _primaryIndex,
+            UploadStorageWritePolicy.Quorum => _targets.Length - totalFailed < _requiredSuccessCount,
+            _ => true,
+        };
+
+    private enum SequentialFailureAction
+    {
+        Continue,
+        StopLoop,
+        Rethrow,
     }
 
     private int[] BuildSequentialOrder()

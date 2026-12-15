@@ -241,18 +241,9 @@ public static class UploadMimeExtensionMap
             }
         }
 
-        if (additionalKnownExtensions is not null)
-        {
-            foreach (var candidate in additionalKnownExtensions)
-            {
-                if (string.Equals(NormalizeExtension(candidate), normalized, StringComparison.OrdinalIgnoreCase))
-                {
-                    return true;
-                }
-            }
-        }
-
-        return false;
+        return additionalKnownExtensions is not null
+               && additionalKnownExtensions.Any(candidate =>
+                   string.Equals(NormalizeExtension(candidate), normalized, StringComparison.OrdinalIgnoreCase));
     }
 
     /// <summary>Creates an <see cref="UploadMimeDetectionResult"/> combining MIME type, canonical extension, and file-name extension match.</summary>

@@ -335,12 +335,9 @@ internal sealed class CompositeDownloadFailoverOptionsState : ICompositeDownload
     public ICompositeDownloadFailoverOptionsBuilder FailoverOn(params DownloadError[] errors)
     {
         ArgumentNullException.ThrowIfNull(errors);
-        foreach (var error in errors)
+        if (errors.Any(static error => !Enum.IsDefined(error)))
         {
-            if (!Enum.IsDefined(error))
-            {
-                throw new ArgumentOutOfRangeException(nameof(errors), "Unsupported download error.");
-            }
+            throw new ArgumentOutOfRangeException(nameof(errors), "Unsupported download error.");
         }
 
         FailoverErrors = [.. errors];
@@ -364,12 +361,9 @@ internal sealed class CompositeDownloadFailoverOptionsState : ICompositeDownload
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(options.FailoverErrors);
-        foreach (var error in options.FailoverErrors)
+        if (options.FailoverErrors.Any(static error => !Enum.IsDefined(error)))
         {
-            if (!Enum.IsDefined(error))
-            {
-                throw new ArgumentOutOfRangeException(nameof(options), "Unsupported download error in FailoverErrors.");
-            }
+            throw new ArgumentOutOfRangeException(nameof(options), "Unsupported download error in FailoverErrors.");
         }
 
         FailoverErrors = [.. options.FailoverErrors];
@@ -614,14 +608,6 @@ internal sealed class CompositeTargetBuilder(
         return this;
     }
 
-    public ICompositeTargetBuilder AddUploadOnlyTarget(
-        string targetName,
-        bool isPrimary = false)
-    {
-        _uploadBuilder.AddTarget(targetName, isPrimary);
-        return this;
-    }
-
     public ICompositeTargetBuilder AddTarget(
         string targetName,
         Func<IServiceProvider, IUploadStorage> uploadFactory,
@@ -649,6 +635,14 @@ internal sealed class CompositeTargetBuilder(
         _uploadBuilder.AddTarget<TUploadStorage>(targetName, isPrimary, lifetime);
         _downloadBuilder.AddTarget<TDownloadStorage>(targetName, lifetime);
         _downloadTargetCount++;
+        return this;
+    }
+
+    public ICompositeTargetBuilder AddUploadOnlyTarget(
+        string targetName,
+        bool isPrimary = false)
+    {
+        _uploadBuilder.AddTarget(targetName, isPrimary);
         return this;
     }
 

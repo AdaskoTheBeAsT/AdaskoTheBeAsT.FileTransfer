@@ -249,12 +249,12 @@ public sealed class InMemoryUploadJobStore : IUploadJobStore
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
 
         var matches = new List<UploadJob>();
-        foreach (var pair in _jobs)
+        foreach (var slot in _jobs.Select(static pair => pair.Value))
         {
             UploadJob snapshot;
-            lock (pair.Value.Gate)
+            lock (slot.Gate)
             {
-                snapshot = pair.Value.Job;
+                snapshot = slot.Job;
             }
 
             if (snapshot.Status == status)
@@ -279,12 +279,12 @@ public sealed class InMemoryUploadJobStore : IUploadJobStore
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(limit);
 
         var matches = new List<UploadJob>();
-        foreach (var pair in _jobs)
+        foreach (var slot in _jobs.Select(static pair => pair.Value))
         {
             UploadJob snapshot;
-            lock (pair.Value.Gate)
+            lock (slot.Gate)
             {
-                snapshot = pair.Value.Job;
+                snapshot = slot.Job;
             }
 
             if (!snapshot.IsTerminal
@@ -310,12 +310,12 @@ public sealed class InMemoryUploadJobStore : IUploadJobStore
         ArgumentException.ThrowIfNullOrWhiteSpace(objectKey);
         var trimmed = objectKey.Trim();
 
-        foreach (var pair in _jobs)
+        foreach (var slot in _jobs.Select(static pair => pair.Value))
         {
             UploadJob snapshot;
-            lock (pair.Value.Gate)
+            lock (slot.Gate)
             {
-                snapshot = pair.Value.Job;
+                snapshot = slot.Job;
             }
 
             if (snapshot.IsTerminal)

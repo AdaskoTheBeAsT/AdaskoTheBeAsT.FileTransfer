@@ -57,7 +57,8 @@ public sealed class UploadApiOwaspSecurityTests : IDisposable
         response.Headers.Contains("Strict-Transport-Security").Should().BeFalse();
 
         // Anti-caching headers on /demo/*
-        response.Headers.CacheControl?.NoStore.Should().BeTrue();
+        response.Headers.CacheControl.Should().NotBeNull();
+        response.Headers.CacheControl!.NoStore.Should().BeTrue();
         response.Headers.GetValues("Pragma").Should().Contain("no-cache");
         response.Content.Headers.TryGetValues("Expires", out var expires).Should().BeTrue();
         expires.Should().Contain("0");
@@ -350,7 +351,8 @@ public sealed class UploadApiOwaspSecurityTests : IDisposable
             using var uploadRes = await client.SendAsync(uploadReq, TestContext.Current.CancellationToken);
 
             uploadRes.StatusCode.Should().Be(HttpStatusCode.OK);
-            uploadRes.Headers.CacheControl?.NoStore.Should().BeTrue();
+            uploadRes.Headers.CacheControl.Should().NotBeNull();
+            uploadRes.Headers.CacheControl!.NoStore.Should().BeTrue();
             uploadRes.Headers.GetValues("X-Content-Type-Options").Should().Contain("nosniff");
         }
 

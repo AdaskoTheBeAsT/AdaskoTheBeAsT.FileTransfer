@@ -16,8 +16,17 @@
             <Exclude>
                 <!-- exclude test assemblies -->
                 <ModulePath>(?i)(^|.*[\\/])[^\\/]*\.(test|tests|integrationtest|integrationtests)\.(dll|exe)$</ModulePath>
+                <!-- exclude sample and frontend assemblies -->
+                <ModulePath>(?i)(^|.*[\\/])(samples|frontend)[\\/].*</ModulePath>
             </Exclude>
         </ModulePaths>
+
+        <Sources>
+            <Exclude>
+                <Source>(?i)(^|.*[\\/])samples[\\/].*</Source>
+                <Source>(?i)(^|.*[\\/])frontend[\\/].*</Source>
+            </Exclude>
+        </Sources>
 
         <!-- keep empty unless you need regex-based function excludes -->
         <Functions>

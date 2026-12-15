@@ -40,84 +40,124 @@ public static class FileScanVerdictWebhookEndpoints
 
         return endpoints.MapPost(
             pattern,
-            async (
+            (
                 HttpContext context,
                 IFileScanVerdictProcessor processor,
-                TimeProvider? timeProvider) =>
+                TimeProvider? timeProvider) => HandleWebhookAsync(context, processor, timeProvider, options));
+    }
+
+    private static async Task<IResult> HandleWebhookAsync(
+        HttpContext context,
+        IFileScanVerdictProcessor processor,
+        TimeProvider? timeProvider,
+        FileScanVerdictWebhookOptions options)
+    {
+        if (context.Request.ContentLength > options.MaxBodyBytes)
+        {
+            return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
+        }
+
+        if (!TryValidateWebhookHeaders(
+                context.Request,
+                options,
+                timeProvider,
+                out var timestampHeader,
+                out var signatureHeader))
+        {
+            return Results.Unauthorized();
+        }
+
+        var bodyBytes = await ReadBoundedBodyAsync(
+            context.Request.Body,
+            options.MaxBodyBytes,
+            context.RequestAborted).ConfigureAwait(false);
+        if (bodyBytes is null)
+        {
+            return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
+        }
+
+        if (!WebhookHmacSigner.Verify(options.Secret, timestampHeader, bodyBytes, signatureHeader))
+        {
+            return Results.Unauthorized();
+        }
+
+        var (verdict, payloadError) = DeserializeVerdict(bodyBytes);
+        if (payloadError is not null)
+        {
+            return payloadError;
+        }
+
+        var outcome = await processor.ProcessVerdictAsync(verdict!, context.RequestAborted).ConfigureAwait(false);
+        return Results.Ok(
+            new
             {
-                if (context.Request.ContentLength > options.MaxBodyBytes)
-                {
-                    return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
-                }
-
-                if (!context.Request.Headers.TryGetValue(options.TimestampHeaderName, out var timestampValues)
-                    || timestampValues.Count != 1
-                    || string.IsNullOrWhiteSpace(timestampValues[0])
-                    || !context.Request.Headers.TryGetValue(options.SignatureHeaderName, out var signatureValues)
-                    || signatureValues.Count != 1
-                    || string.IsNullOrWhiteSpace(signatureValues[0]))
-                {
-                    return Results.Unauthorized();
-                }
-
-                var timestampHeader = timestampValues[0]!.Trim();
-                var signatureHeader = signatureValues[0]!.Trim();
-                if (!long.TryParse(
-                        timestampHeader,
-                        NumberStyles.Integer,
-                        CultureInfo.InvariantCulture,
-                        out var unixSeconds))
-                {
-                    return Results.Unauthorized();
-                }
-
-                var now = (timeProvider ?? TimeProvider.System).GetUtcNow();
-                var skewSeconds = Math.Abs(now.ToUnixTimeSeconds() - unixSeconds);
-                if (skewSeconds > options.MaxClockSkew.TotalSeconds)
-                {
-                    return Results.Unauthorized();
-                }
-
-                var bodyBytes = await ReadBoundedBodyAsync(
-                    context.Request.Body,
-                    options.MaxBodyBytes,
-                    context.RequestAborted).ConfigureAwait(false);
-                if (bodyBytes is null)
-                {
-                    return Results.StatusCode(StatusCodes.Status413PayloadTooLarge);
-                }
-
-                if (!WebhookHmacSigner.Verify(options.Secret, timestampHeader, bodyBytes, signatureHeader))
-                {
-                    return Results.Unauthorized();
-                }
-
-                ScanJobResult? verdict;
-                try
-                {
-                    verdict = JsonSerializer.Deserialize(
-                        bodyBytes,
-                        FileScanJsonSerializerContext.Default.ScanJobResult);
-                }
-                catch (JsonException)
-                {
-                    return Results.BadRequest(new { error = "InvalidVerdictPayload" });
-                }
-
-                if (verdict is null)
-                {
-                    return Results.BadRequest(new { error = "EmptyVerdictPayload" });
-                }
-
-                var outcome = await processor.ProcessVerdictAsync(verdict, context.RequestAborted)
-                    .ConfigureAwait(false);
-                return Results.Ok(
-                    new
-                    {
-                        jobId = verdict.JobId,
-                        outcome = outcome.ToString()
-                    });
+                jobId = verdict!.JobId,
+                outcome = outcome.ToString(),
             });
+    }
+
+    private static bool TryValidateWebhookHeaders(
+        HttpRequest request,
+        FileScanVerdictWebhookOptions options,
+        TimeProvider? timeProvider,
+        out string timestampHeader,
+        out string signatureHeader)
+    {
+        timestampHeader = string.Empty;
+        signatureHeader = string.Empty;
+
+        if (!TryGetSingleNonEmptyHeader(request, options.TimestampHeaderName, out var rawTimestamp)
+            || !TryGetSingleNonEmptyHeader(request, options.SignatureHeaderName, out var rawSignature))
+        {
+            return false;
+        }
+
+        if (!long.TryParse(rawTimestamp, NumberStyles.Integer, CultureInfo.InvariantCulture, out var unixSeconds))
+        {
+            return false;
+        }
+
+        var now = (timeProvider ?? TimeProvider.System).GetUtcNow();
+        if (Math.Abs(now.ToUnixTimeSeconds() - unixSeconds) > options.MaxClockSkew.TotalSeconds)
+        {
+            return false;
+        }
+
+        timestampHeader = rawTimestamp;
+        signatureHeader = rawSignature;
+        return true;
+    }
+
+    private static bool TryGetSingleNonEmptyHeader(
+        HttpRequest request,
+        string headerName,
+        out string value)
+    {
+        if (request.Headers.TryGetValue(headerName, out var values)
+            && values.Count == 1
+            && !string.IsNullOrWhiteSpace(values[0]))
+        {
+            value = values[0]!.Trim();
+            return true;
+        }
+
+        value = string.Empty;
+        return false;
+    }
+
+    private static (ScanJobResult? Verdict, IResult? Error) DeserializeVerdict(byte[] bodyBytes)
+    {
+        try
+        {
+            var verdict = JsonSerializer.Deserialize(bodyBytes, FileScanJsonSerializerContext.Default.ScanJobResult);
+            return verdict is null
+                ? (null, Results.BadRequest(new { error = "EmptyVerdictPayload" }))
+                : (verdict, null);
+        }
+        catch (JsonException)
+        {
+            return (null, Results.BadRequest(new { error = "InvalidVerdictPayload" }));
+        }
     }
 
     private static async Task<byte[]?> ReadBoundedBodyAsync(
@@ -143,7 +183,7 @@ public static class FileScanVerdictWebhookEndpoints
                 return null;
             }
 
-            buffer.Write(chunk, 0, read);
+            await buffer.WriteAsync(chunk.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
         }
     }
 }

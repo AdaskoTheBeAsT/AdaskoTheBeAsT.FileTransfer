@@ -72,12 +72,9 @@ public sealed class CompositeDownloadStorage : IDownloadStorage
 
         var effectiveOptions = options ?? new CompositeDownloadStorageOptions();
         ArgumentNullException.ThrowIfNull(effectiveOptions.FailoverErrors);
-        foreach (var error in effectiveOptions.FailoverErrors)
+        if (effectiveOptions.FailoverErrors.Any(static error => !Enum.IsDefined(error)))
         {
-            if (!Enum.IsDefined(error))
-            {
-                throw new ArgumentOutOfRangeException(nameof(options), "Unsupported download error in FailoverErrors.");
-            }
+            throw new ArgumentOutOfRangeException(nameof(options), "Unsupported download error in FailoverErrors.");
         }
 
         _targets = list;
@@ -129,29 +126,29 @@ public sealed class CompositeDownloadStorage : IDownloadStorage
             }
         }
 
+        throw BuildExhaustedTargetsException(failures);
+    }
+
+    private static Exception BuildExhaustedTargetsException(List<Exception>? failures)
+    {
         if (failures is null || failures.Count == 0)
         {
-            throw new DownloadFailedException(
+            return new DownloadFailedException(
                 DownloadError.NotFound,
                 "No configured download target contains a confirmed copy of the requested file.");
         }
 
         if (failures.Count == 1)
         {
-            throw failures[0];
+            return failures[0];
         }
 
-        var allNotFound = true;
-        for (var i = 0; i < failures.Count; i++)
+        var allNotFound = failures.TrueForAll(static failure => failure is DownloadFailedException
         {
-            if (failures[i] is not DownloadFailedException { Error: DownloadError.NotFound })
-            {
-                allNotFound = false;
-                break;
-            }
-        }
+            Error: DownloadError.NotFound
+        });
 
-        throw new DownloadFailedException(
+        return new DownloadFailedException(
             allNotFound ? DownloadError.NotFound : DownloadError.Unavailable,
             allNotFound
                 ? "The requested file was not found in any configured download target."

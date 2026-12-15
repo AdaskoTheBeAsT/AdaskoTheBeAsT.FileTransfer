@@ -136,13 +136,6 @@ public interface ICompositeTargetBuilder
         string targetName,
         bool isPrimary = false);
 
-    /// <summary>
-    /// Adds an existing named upload target that participates only in upload writes (excluded from failover download).
-    /// </summary>
-    ICompositeTargetBuilder AddUploadOnlyTarget(
-        string targetName,
-        bool isPrimary = false);
-
     /// <summary>Adds an inline storage target using upload and optional download factories.</summary>
     ICompositeTargetBuilder AddTarget(
         string targetName,
@@ -158,6 +151,13 @@ public interface ICompositeTargetBuilder
         ServiceLifetime lifetime = ServiceLifetime.Singleton)
         where TUploadStorage : class, IUploadStorage
         where TDownloadStorage : class, IDownloadStorage;
+
+    /// <summary>
+    /// Adds an existing named upload target that participates only in upload writes (excluded from failover download).
+    /// </summary>
+    ICompositeTargetBuilder AddUploadOnlyTarget(
+        string targetName,
+        bool isPrimary = false);
 
     /// <summary>Adds an inline upload-only storage target resolved by type.</summary>
     ICompositeTargetBuilder AddUploadOnlyTarget<TUploadStorage>(

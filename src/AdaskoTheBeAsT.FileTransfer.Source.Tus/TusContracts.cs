@@ -67,6 +67,16 @@ public enum TusAppendStatus
     ChecksumMismatch,
 }
 
+/// <summary>Parameters required to append a chunk to a Tus upload session.</summary>
+public sealed record TusAppendRequest(
+    string Id,
+    string OwnerId,
+    long ExpectedOffset,
+    Stream Content,
+    long? ContentLength = null,
+    TusChecksum? Checksum = null,
+    IProgress<long>? Progress = null);
+
 /// <summary>Result returned by <see cref="ITusUploadStore.AppendAsync"/>.</summary>
 public sealed record TusAppendResult(
     TusAppendStatus Status,
@@ -86,15 +96,9 @@ public interface ITusUploadStore
         string id,
         CancellationToken cancellationToken);
 
-    /// <summary>Appends bytes at <paramref name="expectedOffset"/> for <paramref name="ownerId"/>.</summary>
+    /// <summary>Appends bytes at <see cref="TusAppendRequest.ExpectedOffset"/> for <see cref="TusAppendRequest.OwnerId"/>.</summary>
     Task<TusAppendResult> AppendAsync(
-        string id,
-        string ownerId,
-        long expectedOffset,
-        Stream content,
-        long? contentLength,
-        TusChecksum? checksum,
-        IProgress<long>? progress,
+        TusAppendRequest request,
         CancellationToken cancellationToken);
 
     /// <summary>Opens a read-only seekable stream over the completed session bytes for validation.</summary>

@@ -167,9 +167,7 @@ public sealed class FileTransferGrpcService : FileTransferUpload.FileTransferUpl
         UploadChunkRequest.PayloadOneofCase.Header => GrpcUploadFrame.StartFile(
             string.IsNullOrWhiteSpace(request.Header.FieldName) ? "file" : request.Header.FieldName,
             request.Header.FileName ?? string.Empty,
-            request.Header.DeclaredLength > 0
-                ? request.Header.DeclaredLength
-                : (request.Header.DeclaredLength < 0 ? request.Header.DeclaredLength : null)),
+            request.Header.DeclaredLength == 0 ? null : request.Header.DeclaredLength),
         UploadChunkRequest.PayloadOneofCase.Data => GrpcUploadFrame.Chunk(request.Data.Memory),
         UploadChunkRequest.PayloadOneofCase.Field => GrpcUploadFrame.FormField(request.Field.Name, request.Field.Value),
         UploadChunkRequest.PayloadOneofCase.EndFile => GrpcUploadFrame.EndFile(),

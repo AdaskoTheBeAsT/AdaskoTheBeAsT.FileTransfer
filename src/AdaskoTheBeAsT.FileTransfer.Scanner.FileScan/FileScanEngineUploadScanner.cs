@@ -12,6 +12,7 @@ namespace AdaskoTheBeAsT.FileTransfer.Scanner.FileScan;
 /// </summary>
 public sealed class FileScanEngineUploadScanner : IStagedUploadScanner, IDetailedUploadScanner
 {
+    private const string ScannerName = "FileScan.Engine";
     private readonly IScanEngine _engine;
     private readonly TimeSpan _timeout;
     private readonly ScanEngineOptions? _scanOptions;
@@ -63,7 +64,7 @@ public sealed class FileScanEngineUploadScanner : IStagedUploadScanner, IDetaile
         {
             return new UploadScanResult(
                 TransferScanVerdict.Incomplete,
-                "FileScan.Engine",
+                ScannerName,
                 0,
                 Duration: Stopwatch.GetElapsedTime(started),
                 ErrorMessage: "Payload length is out of allowed scanner bounds.");
@@ -87,7 +88,7 @@ public sealed class FileScanEngineUploadScanner : IStagedUploadScanner, IDetaile
         {
             var verdict = FileScanVerdictMapper.MapEngineException(error, cancellationToken);
             return FileScanVerdictMapper.CreateExceptionDetailedResult(
-                "FileScan.Engine",
+                ScannerName,
                 verdict,
                 error,
                 Stopwatch.GetElapsedTime(started));
@@ -113,7 +114,7 @@ public sealed class FileScanEngineUploadScanner : IStagedUploadScanner, IDetaile
         {
             return new UploadScanResult(
                 TransferScanVerdict.Incomplete,
-                "FileScan.Engine",
+                ScannerName,
                 0,
                 Duration: Stopwatch.GetElapsedTime(started),
                 ErrorMessage: "Payload length is out of allowed scanner bounds.");
@@ -142,7 +143,7 @@ public sealed class FileScanEngineUploadScanner : IStagedUploadScanner, IDetaile
             {
                 var verdict = FileScanVerdictMapper.MapEngineException(error, cancellationToken);
                 return FileScanVerdictMapper.CreateExceptionDetailedResult(
-                    "FileScan.Engine",
+                    ScannerName,
                     verdict,
                     error,
                     Stopwatch.GetElapsedTime(started));

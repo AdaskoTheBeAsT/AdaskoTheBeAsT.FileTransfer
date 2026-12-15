@@ -65,62 +65,7 @@ public sealed class DefaultStorageEventDirectUploadHandler(
         var exceededNegotiatedSize = false;
         var updated = await _jobStore.TryUpdateAsync(
             job.JobId,
-            current =>
-            {
-                exceededNegotiatedSize = false;
-                if (current.Status != UploadJobStatus.PendingScan || current.Files.Count == 0)
-                {
-                    return null;
-                }
-
-                var nextFiles = new UploadJobFile[current.Files.Count];
-                for (var i = 0; i < current.Files.Count; i++)
-                {
-                    var file = current.Files[i];
-                    if (string.Equals(file.QuarantineReceipt.Id, storageEvent.ObjectKey, StringComparison.Ordinal)
-                        || string.Equals(file.File.Key, storageEvent.ObjectKey, StringComparison.Ordinal))
-                    {
-                        if (storageEvent.ContentLength.HasValue &&
-                            storageEvent.ContentLength.Value > file.File.Length)
-                        {
-                            exceededNegotiatedSize = true;
-                        }
-
-                        var updatedLength = storageEvent.ContentLength is > 0
-                            ? storageEvent.ContentLength.Value
-                            : file.File.Length;
-                        nextFiles[i] = file with
-                        {
-                            File = file.File with { Length = updatedLength },
-                            QuarantineReceipt = !string.IsNullOrWhiteSpace(storageEvent.VersionId)
-                                ? file.QuarantineReceipt with { Version = storageEvent.VersionId }
-                                : file.QuarantineReceipt,
-                        };
-                    }
-                    else
-                    {
-                        nextFiles[i] = file;
-                    }
-                }
-
-                if (exceededNegotiatedSize)
-                {
-                    return current with
-                    {
-                        Status = UploadJobStatus.Rejected,
-                        Files = nextFiles,
-                        UpdatedAtUtc = now,
-                        ErrorCode = nameof(UploadError.TooLarge),
-                        ErrorMessage = "Directly uploaded object exceeded negotiated maximum size.",
-                    };
-                }
-
-                return current with
-                {
-                    Files = nextFiles,
-                    UpdatedAtUtc = now,
-                };
-            },
+            current => ApplyStorageEventToJob(current, storageEvent, now, out exceededNegotiatedSize),
             cancellationToken).ConfigureAwait(false);
 
         if (updated is null)
@@ -130,17 +75,7 @@ public sealed class DefaultStorageEventDirectUploadHandler(
 
         if (exceededNegotiatedSize)
         {
-            using var scope = _scopeFactory.CreateScope();
-            if (scope.GetUploadStorageOrDefault(updated.QuarantineTargetName) is { } quarantineStorage)
-            {
-                await _quarantineCleanup.DeleteBestEffortAsync(
-                    quarantineStorage,
-                    updated.Files,
-                    cancellationToken: CancellationToken.None).ConfigureAwait(false);
-            }
-
-            await _eventNotifier.NotifyBestEffortAsync(updated, UploadEventType.UploadRejected, CancellationToken.None)
-                .ConfigureAwait(false);
+            await HandleOversizedUploadAsync(updated).ConfigureAwait(false);
             return StorageEventHandlingStatus.RejectedOversized;
         }
 
@@ -153,5 +88,88 @@ public sealed class DefaultStorageEventDirectUploadHandler(
         {
             return StorageEventHandlingStatus.QueueBusy;
         }
+    }
+
+    private static UploadJob? ApplyStorageEventToJob(
+        UploadJob current,
+        StorageObjectEvent storageEvent,
+        DateTimeOffset now,
+        out bool exceededNegotiatedSize)
+    {
+        exceededNegotiatedSize = false;
+        if (current.Status != UploadJobStatus.PendingScan || current.Files.Count == 0)
+        {
+            return null;
+        }
+
+        var nextFiles = new UploadJobFile[current.Files.Count];
+        for (var i = 0; i < current.Files.Count; i++)
+        {
+            nextFiles[i] = ApplyStorageEventToFile(current.Files[i], storageEvent, ref exceededNegotiatedSize);
+        }
+
+        if (exceededNegotiatedSize)
+        {
+            return current with
+            {
+                Status = UploadJobStatus.Rejected,
+                Files = nextFiles,
+                UpdatedAtUtc = now,
+                ErrorCode = nameof(UploadError.TooLarge),
+                ErrorMessage = "Directly uploaded object exceeded negotiated maximum size.",
+            };
+        }
+
+        return current with
+        {
+            Files = nextFiles,
+            UpdatedAtUtc = now,
+        };
+    }
+
+    private static UploadJobFile ApplyStorageEventToFile(
+        UploadJobFile file,
+        StorageObjectEvent storageEvent,
+        ref bool exceededNegotiatedSize)
+    {
+        var matchesObject =
+            string.Equals(file.QuarantineReceipt.Id, storageEvent.ObjectKey, StringComparison.Ordinal)
+            || string.Equals(file.File.Key, storageEvent.ObjectKey, StringComparison.Ordinal);
+        if (!matchesObject)
+        {
+            return file;
+        }
+
+        if (storageEvent.ContentLength.HasValue && storageEvent.ContentLength.Value > file.File.Length)
+        {
+            exceededNegotiatedSize = true;
+        }
+
+        var updatedLength = storageEvent.ContentLength is > 0
+            ? storageEvent.ContentLength.Value
+            : file.File.Length;
+
+        return file with
+        {
+            File = file.File with { Length = updatedLength },
+            QuarantineReceipt = !string.IsNullOrWhiteSpace(storageEvent.VersionId)
+                ? file.QuarantineReceipt with { Version = storageEvent.VersionId }
+                : file.QuarantineReceipt,
+        };
+    }
+
+    private async Task HandleOversizedUploadAsync(UploadJob updated)
+    {
+        using var scope = _scopeFactory.CreateScope();
+        if (scope.GetUploadStorageOrDefault(updated.QuarantineTargetName) is { } quarantineStorage)
+        {
+            await _quarantineCleanup.DeleteBestEffortAsync(
+                quarantineStorage,
+                updated.Files,
+                cancellationToken: CancellationToken.None).ConfigureAwait(false);
+        }
+
+        await _eventNotifier.NotifyBestEffortAsync(updated, UploadEventType.UploadRejected, CancellationToken.None)
+            .ConfigureAwait(false);
     }
 }

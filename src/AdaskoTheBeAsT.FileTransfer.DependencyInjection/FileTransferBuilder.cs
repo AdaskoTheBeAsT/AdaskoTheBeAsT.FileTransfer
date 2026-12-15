@@ -135,7 +135,7 @@ internal sealed class FileTransferBuilder(
         Action<ICompositeTargetBuilder> configure) =>
         RegisterCompositeTargetCore(name, configure, allowReplace: true);
 
-    private IFileTransferBuilder RegisterStagingCore(
+    private FileTransferBuilder RegisterStagingCore(
         string name,
         Func<IServiceProvider, UploadStagingOptions> optionsFactory,
         bool allowReplace)
@@ -167,7 +167,7 @@ internal sealed class FileTransferBuilder(
         return this;
     }
 
-    private IFileTransferBuilder RegisterPipelineCore(
+    private FileTransferBuilder RegisterPipelineCore(
         string name,
         Action<IUploadPipelineBuilder> configure,
         bool allowReplace)
@@ -187,7 +187,7 @@ internal sealed class FileTransferBuilder(
         return this;
     }
 
-    private IFileTransferBuilder RegisterTargetFactory(
+    private FileTransferBuilder RegisterTargetFactory(
         string name,
         Func<IServiceProvider, IUploadStorage> factory,
         ServiceLifetime lifetime,
@@ -222,7 +222,7 @@ internal sealed class FileTransferBuilder(
         return this;
     }
 
-    private IFileTransferBuilder RegisterTargetType<TStorage>(
+    private FileTransferBuilder RegisterTargetType<TStorage>(
         string name,
         ServiceLifetime lifetime,
         bool allowReplace)
@@ -247,7 +247,7 @@ internal sealed class FileTransferBuilder(
         return this;
     }
 
-    private IFileTransferBuilder RegisterDownloadTargetFactory(
+    private FileTransferBuilder RegisterDownloadTargetFactory(
         string name,
         Func<IServiceProvider, IDownloadStorage> factory,
         ServiceLifetime lifetime,
@@ -282,7 +282,7 @@ internal sealed class FileTransferBuilder(
         return this;
     }
 
-    private IFileTransferBuilder RegisterDownloadTargetType<TStorage>(
+    private FileTransferBuilder RegisterDownloadTargetType<TStorage>(
         string name,
         ServiceLifetime lifetime,
         bool allowReplace)
@@ -324,7 +324,7 @@ internal sealed class FileTransferBuilder(
         }
     }
 
-    private IFileTransferBuilder RegisterCompositeUploadTargetCore(
+    private FileTransferBuilder RegisterCompositeUploadTargetCore(
         string name,
         Action<ICompositeUploadTargetBuilder> configure,
         bool allowReplace)
@@ -337,7 +337,7 @@ internal sealed class FileTransferBuilder(
         return this;
     }
 
-    private IFileTransferBuilder RegisterCompositeDownloadTargetCore(
+    private FileTransferBuilder RegisterCompositeDownloadTargetCore(
         string name,
         Action<ICompositeDownloadTargetBuilder> configure,
         bool allowReplace)
@@ -350,7 +350,7 @@ internal sealed class FileTransferBuilder(
         return this;
     }
 
-    private IFileTransferBuilder RegisterCompositeTargetCore(
+    private FileTransferBuilder RegisterCompositeTargetCore(
         string name,
         Action<ICompositeTargetBuilder> configure,
         bool allowReplace)

@@ -137,13 +137,16 @@ internal static class ProviderDownload
 
             return new DownloadResult(
                 content,
-                length: length,
-                contentType: contentType,
-                version: version,
-                lastModified: lastModified,
-                contentRange: contentRange,
-                supportsRange: supportsRange,
-                dispose: response.Dispose);
+                new DownloadResultOptions
+                {
+                    Length = length,
+                    ContentType = contentType,
+                    Version = version,
+                    LastModified = lastModified,
+                    ContentRange = contentRange,
+                    SupportsRange = supportsRange,
+                    Dispose = response.Dispose,
+                });
         }
         catch
         {

@@ -78,7 +78,8 @@ public sealed class DirectoryUploadStorage(string directory) : IUploadStorage
             while (await source.ReadAsync(buffer.AsMemory(), token).ConfigureAwait(false) is > 0 and var count)
             {
                 await destination.WriteAsync(buffer.AsMemory(0, count), token).ConfigureAwait(false);
-                progress.Report(written += count);
+                written += count;
+                progress.Report(written);
             }
         }
         finally
@@ -96,7 +97,10 @@ public sealed class DirectoryUploadStorage(string directory) : IUploadStorage
         {
             File.Delete(GetPath(receipt.Id));
         }
-        catch (DirectoryNotFoundException) { }
+        catch (DirectoryNotFoundException)
+        {
+            // Target directory does not exist, so the file is already absent.
+        }
 
         return Task.CompletedTask;
     }

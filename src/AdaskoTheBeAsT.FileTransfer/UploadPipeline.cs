@@ -90,111 +90,12 @@ public sealed class UploadPipeline(
                 throw new UploadRejectedException(UploadError.InvalidUpload, "At least one file is required.");
             }
 
-            var validated = new List<ValidatedUpload>(workspace.Files.Count);
-            foreach (var staged in workspace.Files)
-            {
-                var number = validated.Count + 1;
-                token.ThrowIfCancellationRequested();
-                if (!staged.Writer.Closed || staged.Writer.Length == 0)
-                {
-                    throw new UploadRejectedException(UploadError.InvalidUpload, "The file is empty or incomplete.");
-                }
-
-                // MIME, scanner and storage read this same handle to the private staged file.
-                var source = staged.LockForRead();
-                var length = source.Length;
-                if (length != staged.Writer.Length)
-                {
-                    throw new InvalidDataException("Staged length did not match the received file.");
-                }
-
-                await ReportAsync(progress, new(UploadStage.CheckingMime, number, TotalBytes: length), token)
-                    .ConfigureAwait(false);
-                await ReportFileAsync(
-                    progress,
-                    new(number, UploadStage.CheckingMime, UploadFileStageStatus.InProgress),
-                    token).ConfigureAwait(false);
-                var detection = await mime.DetectAndRequireAllowedAsync(source, staged.Original.FileName, token)
-                    .ConfigureAwait(false);
-                await ReportFileAsync(
-                    progress,
-                    new(number, UploadStage.CheckingMime, UploadFileStageStatus.Completed),
-                    token).ConfigureAwait(false);
-                source.Position = 0;
-
-                UploadScanResult? scanResult = null;
-                if (!skipMalwareScan)
-                {
-                    await ReportAsync(progress, new(UploadStage.Scanning, number, TotalBytes: length), token)
-                        .ConfigureAwait(false);
-                    await ReportFileAsync(
-                        progress,
-                        new(number, UploadStage.Scanning, UploadFileStageStatus.InProgress),
-                        token).ConfigureAwait(false);
-                    var (verdict, detailedResult) =
-                        await ScanStagedOrStreamAsync(staged, source, length, token).ConfigureAwait(false);
-                    token.ThrowIfCancellationRequested();
-                    if (detailedResult is not null && detailedResult.EffectiveFindings.Count > 0)
-                    {
-                        activity?.SetTag("filetransfer.scan.findings.count", detailedResult.EffectiveFindings.Count);
-                    }
-
-                    RequireClean(verdict, detailedResult);
-                    scanResult = detailedResult;
-                    await ReportFileAsync(
-                        progress,
-                        new(number, UploadStage.Scanning, UploadFileStageStatus.Completed),
-                        token).ConfigureAwait(false);
-                }
-
-                validated.Add(
-                    new ValidatedUpload(
-                        staged.Key,
-                        staged.Original,
-                        detection.MimeType!,
-                        length,
-                        detection.Extension,
-                        detection.ExtensionMatchesMimeType,
-                        staged.Writer.Sha256Hex)
-                    {
-                        ScanResult = scanResult,
-                    });
-            }
+            var validated = await ValidateStagedFilesAsync(workspace, skipMalwareScan, progress, activity, token)
+                .ConfigureAwait(false);
 
             // No backend writes until all files have passed inspection.
-            var total = validated.Sum(file => file.Length);
-            long written = 0;
-            for (var i = 0; i < validated.Count; i++)
-            {
-                var file = validated[i];
-                token.ThrowIfCancellationRequested();
-                await ReportAsync(progress, new(UploadStage.Storing, i + 1, written, total), token)
-                    .ConfigureAwait(false);
-                await ReportFileAsync(
-                    progress,
-                    new(i + 1, UploadStage.Storing, UploadFileStageStatus.InProgress, 0, file.Length),
-                    token).ConfigureAwait(false);
-                var source = workspace.Files[i].LockForRead();
-                source.Position = 0;
-                var receipt = progress is null
-                    ? await storage.StoreAsync(file, source, token).ConfigureAwait(false)
-                    : await StoreWithProgressAsync(
-                        storage,
-                        file,
-                        source,
-                        new StorageProgress(progress, i + 1, written, file.Length, total, token),
-                        token).ConfigureAwait(false);
-                stored.Add(new StoredUpload(file, receipt));
-                written += file.Length;
-                await ReportAsync(progress, new(UploadStage.Storing, i + 1, written, total), token)
-                    .ConfigureAwait(false);
-                await ReportFileAsync(
-                    progress,
-                    new(i + 1, UploadStage.Storing, UploadFileStageStatus.Completed, file.Length, file.Length),
-                    token).ConfigureAwait(false);
-            }
-
-            totalStoredBytes = written;
+            totalStoredBytes = await StoreValidatedFilesAsync(workspace, validated, storage, progress, stored, token)
+                .ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
             var completedWorkspace = workspace;
             workspace = null;
@@ -202,43 +103,8 @@ public sealed class UploadPipeline(
         }
         catch (Exception original)
         {
-            List<Exception>? failures = null;
-            for (var i = stored.Count - 1; i >= 0; i--)
-            {
-                try
-                {
-                    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-                    await storage.DeleteAsync(stored[i].Storage, timeout.Token).ConfigureAwait(false);
-                }
-                catch (Exception error)
-                {
-                    (failures ??= [original]).Add(
-                        new IOException(
-                            $"Could not roll back confirmed upload '{stored[i].Storage.Id}'.",
-                            error));
-                }
-            }
-
-            if (workspace is not null)
-            {
-                try
-                {
-                    await workspace.CleanAsync().ConfigureAwait(false);
-                }
-                catch (Exception error) { (failures ??= [original]).Add(error); }
-            }
-
-            var stage = failures is not null
-                ? UploadStage.Failed
-                : original switch
-                {
-                    OperationCanceledException when token.IsCancellationRequested => UploadStage.Canceled,
-                    UploadRejectedException
-                    {
-                        Error: not (UploadError.ScannerUnavailable or UploadError.Busy)
-                    } => UploadStage.Rejected,
-                    _ => UploadStage.Failed,
-                };
+            var failures = await RollbackAndCleanupAsync(storage, stored, workspace, original).ConfigureAwait(false);
+            var stage = ClassifyFailureStage(original, failures, token);
             activity?.SetStatus(ActivityStatusCode.Error, original.Message);
             FileTransferTelemetry.RecordUploadCompleted(
                 modeTag,
@@ -268,6 +134,214 @@ public sealed class UploadPipeline(
         }
 
         return new UploadBatchResult(stored.AsReadOnly(), resultFields);
+    }
+
+    private async Task<List<ValidatedUpload>> ValidateStagedFilesAsync(
+        UploadWorkspace workspace,
+        bool skipMalwareScan,
+        IUploadProgress? progress,
+        Activity? activity,
+        CancellationToken token)
+    {
+        var validated = new List<ValidatedUpload>(workspace.Files.Count);
+        foreach (var staged in workspace.Files)
+        {
+            var number = validated.Count + 1;
+            var item = await ValidateSingleFileAsync(staged, number, skipMalwareScan, progress, activity, token)
+                .ConfigureAwait(false);
+            validated.Add(item);
+        }
+
+        return validated;
+    }
+
+    private async Task<ValidatedUpload> ValidateSingleFileAsync(
+        UploadWorkspace.StagedFile staged,
+        int number,
+        bool skipMalwareScan,
+        IUploadProgress? progress,
+        Activity? activity,
+        CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (!staged.Writer.Closed || staged.Writer.Length == 0)
+        {
+            throw new UploadRejectedException(UploadError.InvalidUpload, "The file is empty or incomplete.");
+        }
+
+        // MIME, scanner and storage read this same handle to the private staged file.
+        var source = staged.LockForRead();
+        var length = source.Length;
+        if (length != staged.Writer.Length)
+        {
+            throw new InvalidDataException("Staged length did not match the received file.");
+        }
+
+        await ReportAsync(progress, new(UploadStage.CheckingMime, number, TotalBytes: length), token)
+            .ConfigureAwait(false);
+        await ReportFileAsync(
+            progress,
+            new(number, UploadStage.CheckingMime, UploadFileStageStatus.InProgress),
+            token).ConfigureAwait(false);
+        var detection = await mime.DetectAndRequireAllowedAsync(source, staged.Original.FileName, token)
+            .ConfigureAwait(false);
+        await ReportFileAsync(
+            progress,
+            new(number, UploadStage.CheckingMime, UploadFileStageStatus.Completed),
+            token).ConfigureAwait(false);
+        source.Position = 0;
+
+        UploadScanResult? scanResult = null;
+        if (!skipMalwareScan)
+        {
+            scanResult = await ScanValidatedFileAsync(staged, source, length, number, progress, activity, token)
+                .ConfigureAwait(false);
+        }
+
+        return new ValidatedUpload(
+            staged.Key,
+            staged.Original,
+            detection.MimeType!,
+            length,
+            detection.Extension,
+            detection.ExtensionMatchesMimeType,
+            staged.Writer.Sha256Hex)
+        {
+            ScanResult = scanResult,
+        };
+    }
+
+    private async Task<UploadScanResult?> ScanValidatedFileAsync(
+        UploadWorkspace.StagedFile staged,
+        FileStream source,
+        long length,
+        int number,
+        IUploadProgress? progress,
+        Activity? activity,
+        CancellationToken token)
+    {
+        await ReportAsync(progress, new(UploadStage.Scanning, number, TotalBytes: length), token)
+            .ConfigureAwait(false);
+        await ReportFileAsync(
+            progress,
+            new(number, UploadStage.Scanning, UploadFileStageStatus.InProgress),
+            token).ConfigureAwait(false);
+        var (verdict, detailedResult) =
+            await ScanStagedOrStreamAsync(staged, source, length, token).ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
+        if (detailedResult is not null && detailedResult.EffectiveFindings.Count > 0)
+        {
+            activity?.SetTag("filetransfer.scan.findings.count", detailedResult.EffectiveFindings.Count);
+        }
+
+        RequireClean(verdict, detailedResult);
+        await ReportFileAsync(
+            progress,
+            new(number, UploadStage.Scanning, UploadFileStageStatus.Completed),
+            token).ConfigureAwait(false);
+        return detailedResult;
+    }
+
+    private static async Task<long> StoreValidatedFilesAsync(
+        UploadWorkspace workspace,
+        List<ValidatedUpload> validated,
+        IUploadStorage storage,
+        IUploadProgress? progress,
+        List<StoredUpload> stored,
+        CancellationToken token)
+    {
+        var total = validated.Sum(file => file.Length);
+        long written = 0;
+        for (var i = 0; i < validated.Count; i++)
+        {
+            var file = validated[i];
+            token.ThrowIfCancellationRequested();
+            await ReportAsync(progress, new(UploadStage.Storing, i + 1, written, total), token)
+                .ConfigureAwait(false);
+            await ReportFileAsync(
+                progress,
+                new(i + 1, UploadStage.Storing, UploadFileStageStatus.InProgress, 0, file.Length),
+                token).ConfigureAwait(false);
+            var source = workspace.Files[i].LockForRead();
+            source.Position = 0;
+            var receipt = progress is null
+                ? await storage.StoreAsync(file, source, token).ConfigureAwait(false)
+                : await StoreWithProgressAsync(
+                    storage,
+                    file,
+                    source,
+                    new StorageProgress(progress, i + 1, written, file.Length, total, token),
+                    token).ConfigureAwait(false);
+            stored.Add(new StoredUpload(file, receipt));
+            written += file.Length;
+            await ReportAsync(progress, new(UploadStage.Storing, i + 1, written, total), token)
+                .ConfigureAwait(false);
+            await ReportFileAsync(
+                progress,
+                new(i + 1, UploadStage.Storing, UploadFileStageStatus.Completed, file.Length, file.Length),
+                token).ConfigureAwait(false);
+        }
+
+        return written;
+    }
+
+    private static async Task<List<Exception>?> RollbackAndCleanupAsync(
+        IUploadStorage storage,
+        List<StoredUpload> stored,
+        UploadWorkspace? workspace,
+        Exception original)
+    {
+        List<Exception>? failures = null;
+        for (var i = stored.Count - 1; i >= 0; i--)
+        {
+            try
+            {
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+                await storage.DeleteAsync(stored[i].Storage, timeout.Token).ConfigureAwait(false);
+            }
+            catch (Exception error)
+            {
+                (failures ??= [original]).Add(
+                    new IOException(
+                        $"Could not roll back confirmed upload '{stored[i].Storage.Id}'.",
+                        error));
+            }
+        }
+
+        if (workspace is not null)
+        {
+            try
+            {
+                await workspace.CleanAsync().ConfigureAwait(false);
+            }
+            catch (Exception error)
+            {
+                (failures ??= [original]).Add(error);
+            }
+        }
+
+        return failures;
+    }
+
+    private static UploadStage ClassifyFailureStage(
+        Exception original,
+        List<Exception>? failures,
+        CancellationToken token)
+    {
+        if (failures is not null)
+        {
+            return UploadStage.Failed;
+        }
+
+        return original switch
+        {
+            OperationCanceledException when token.IsCancellationRequested => UploadStage.Canceled,
+            UploadRejectedException
+            {
+                Error: not (UploadError.ScannerUnavailable or UploadError.Busy)
+            } => UploadStage.Rejected,
+            _ => UploadStage.Failed,
+        };
     }
 
     private async Task<(ScanVerdict Verdict, UploadScanResult? Details)> ScanStagedOrStreamAsync(
@@ -452,24 +526,16 @@ public sealed class UploadPipeline(
                 }
 
                 var isLifecycleEvent = update.Status != UploadStorageTargetStatus.InProgress || update.Bytes == 0;
-                if (!isLifecycleEvent)
+                if (!isLifecycleEvent
+                    && _targetState.TryGetValue(update.TargetName, out var prev)
+                    && (update.Bytes <= prev.LastBytes
+                        || (prev.LastTimestamp != 0
+                            && Stopwatch.GetElapsedTime(prev.LastTimestamp) < TimeSpan.FromMilliseconds(250))))
                 {
-                    if (_targetState.TryGetValue(update.TargetName, out var prev))
-                    {
-                        if (update.Bytes <= prev.LastBytes
-                            || (prev.LastTimestamp != 0 && Stopwatch.GetElapsedTime(prev.LastTimestamp) <
-                                TimeSpan.FromMilliseconds(250)))
-                        {
-                            return;
-                        }
-                    }
+                    return;
+                }
 
-                    _targetState[update.TargetName] = (update.Bytes, Stopwatch.GetTimestamp());
-                }
-                else
-                {
-                    _targetState[update.TargetName] = (update.Bytes, Stopwatch.GetTimestamp());
-                }
+                _targetState[update.TargetName] = (update.Bytes, Stopwatch.GetTimestamp());
 
                 var fileUpdate = new UploadStorageTargetProgress(
                     number,

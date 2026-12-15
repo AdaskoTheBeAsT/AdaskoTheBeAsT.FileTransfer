@@ -186,14 +186,13 @@ public sealed class HotChocolateKestrelIntegrationTests
 
     public sealed class Query
     {
-        public string Ping() => "pong";
+        public string Ping { get; } = "pong";
     }
 
-    public sealed class UploadMutation
+    public sealed class UploadMutation(IHotChocolateUploadExecutor executor)
     {
         public async Task<UploadedFileDto> UploadSingleAsync(
             IFile file,
-            [Service] IHotChocolateUploadExecutor executor,
             CancellationToken cancellationToken)
         {
             var batch = await executor.ExecuteAsync(file, cancellationToken: cancellationToken);
@@ -203,7 +202,6 @@ public sealed class HotChocolateKestrelIntegrationTests
 
         public async Task<IReadOnlyList<UploadedFileDto>> UploadBatchAsync(
             IReadOnlyList<IFile> files,
-            [Service] IHotChocolateUploadExecutor executor,
             CancellationToken cancellationToken)
         {
             var batch = await executor.ExecuteAsync(files, cancellationToken: cancellationToken);

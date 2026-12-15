@@ -183,31 +183,8 @@ public sealed class DefaultDirectUploadExecutor(
                 });
         }
 
-        var now = _timeProvider.GetUtcNow();
-        var updatedJob = job;
-        if (request is not null && job.Files.Count == 1)
-        {
-            var currentFile = job.Files[0];
-            var updatedFile = currentFile with
-            {
-                File = request.Length is > 0
-                    ? currentFile.File with { Length = request.Length.Value }
-                    : currentFile.File,
-                QuarantineReceipt = !string.IsNullOrWhiteSpace(request.Version)
-                    ? currentFile.QuarantineReceipt with { Version = request.Version.Trim() }
-                    : currentFile.QuarantineReceipt,
-            };
-            updatedJob = await _jobStore.TryUpdateAsync(
-                jobId,
-                existing => existing.Status != UploadJobStatus.PendingScan
-                    ? null
-                    : existing with
-                    {
-                        Files = [updatedFile],
-                        UpdatedAtUtc = now,
-                    },
-                cancellationToken).ConfigureAwait(false) ?? job;
-        }
+        var updatedJob = await ApplyCompletionMetadataAsync(jobId, job, request, cancellationToken)
+            .ConfigureAwait(false);
 
         try
         {
@@ -226,5 +203,40 @@ public sealed class DefaultDirectUploadExecutor(
         }
 
         return Results.Accepted(value: UploadJobHttpMapper.ToStatusResponse(updatedJob));
+    }
+
+    private async Task<UploadJob> ApplyCompletionMetadataAsync(
+        Guid jobId,
+        UploadJob job,
+        DirectUploadCompleteRequest? request,
+        CancellationToken cancellationToken)
+    {
+        if (request is null || job.Files.Count != 1)
+        {
+            return job;
+        }
+
+        var now = _timeProvider.GetUtcNow();
+        var currentFile = job.Files[0];
+        var updatedFile = currentFile with
+        {
+            File = request.Length is > 0
+                ? currentFile.File with { Length = request.Length.Value }
+                : currentFile.File,
+            QuarantineReceipt = !string.IsNullOrWhiteSpace(request.Version)
+                ? currentFile.QuarantineReceipt with { Version = request.Version.Trim() }
+                : currentFile.QuarantineReceipt,
+        };
+
+        return await _jobStore.TryUpdateAsync(
+            jobId,
+            existing => existing.Status != UploadJobStatus.PendingScan
+                ? null
+                : existing with
+                {
+                    Files = [updatedFile],
+                    UpdatedAtUtc = now,
+                },
+            cancellationToken).ConfigureAwait(false) ?? job;
     }
 }

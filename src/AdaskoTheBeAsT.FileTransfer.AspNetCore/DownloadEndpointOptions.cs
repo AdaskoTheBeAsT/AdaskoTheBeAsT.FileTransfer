@@ -44,34 +44,16 @@ public enum DownloadResolutionKind
 /// <summary>Describes whether a download request is authorized and which stored object and headers to serve.</summary>
 public sealed record DownloadResolution
 {
-    private DownloadResolution(
-        DownloadResolutionKind kind,
-        string? id = null,
-        string? fileName = null,
-        string? contentType = null,
-        bool inline = false,
-        string? ifMatch = null,
-        string? cacheControl = null,
-        string? targetName = null)
-    {
-        Kind = kind;
-        Id = id;
-        FileName = fileName;
-        ContentType = contentType;
-        Inline = inline;
-        IfMatch = ifMatch;
-        CacheControl = cacheControl;
-        TargetName = targetName;
-    }
+    private DownloadResolution(DownloadResolutionKind kind) => Kind = kind;
 
     public DownloadResolutionKind Kind { get; }
-    public string? Id { get; }
-    public string? FileName { get; }
-    public string? ContentType { get; }
-    public bool Inline { get; }
-    public string? IfMatch { get; }
-    public string? CacheControl { get; }
-    public string? TargetName { get; }
+    public string? Id { get; private init; }
+    public string? FileName { get; private init; }
+    public string? ContentType { get; private init; }
+    public bool Inline { get; private init; }
+    public string? IfMatch { get; private init; }
+    public string? CacheControl { get; private init; }
+    public string? TargetName { get; private init; }
 
     /// <summary>Authorizes the request and resolves the storage identifier and response metadata to stream.</summary>
     public static DownloadResolution Allow(
@@ -84,15 +66,16 @@ public sealed record DownloadResolution
         string? targetName = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(id);
-        return new DownloadResolution(
-            DownloadResolutionKind.Allow,
-            id,
-            fileName,
-            contentType,
-            inline,
-            ifMatch,
-            cacheControl,
-            targetName);
+        return new DownloadResolution(DownloadResolutionKind.Allow)
+        {
+            Id = id,
+            FileName = fileName,
+            ContentType = contentType,
+            Inline = inline,
+            IfMatch = ifMatch,
+            CacheControl = cacheControl,
+            TargetName = targetName,
+        };
     }
 
     /// <summary>Signals that the requested file does not exist or should not be disclosed (HTTP 404).</summary>

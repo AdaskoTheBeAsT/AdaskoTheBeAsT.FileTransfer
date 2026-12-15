@@ -28,10 +28,7 @@ public sealed class DefaultAsyncUploadExecutor(
     IUploadJobStore jobStore,
     IUploadJobDispatcherSelector dispatcherSelector,
     IUploadJobCancellationRegistry cancellationRegistry,
-    IQuarantineCleanupService? quarantineCleanup = null,
-    IUploadJobEventNotifier? eventNotifier = null,
-    IUploadProgressNotifier? progressNotifier = null,
-    TimeProvider? timeProvider = null) : IAsyncUploadExecutor
+    IUploadJobRuntimeServices? runtimeServices = null) : IAsyncUploadExecutor
 {
     private readonly IUploadExecutionScopeFactory _scopeFactory =
         scopeFactory ?? throw new ArgumentNullException(nameof(scopeFactory));
@@ -45,12 +42,16 @@ public sealed class DefaultAsyncUploadExecutor(
         cancellationRegistry ?? throw new ArgumentNullException(nameof(cancellationRegistry));
 
     private readonly IQuarantineCleanupService _quarantineCleanup =
-        quarantineCleanup ?? DefaultQuarantineCleanupService.Instance;
+        (runtimeServices ?? DefaultUploadJobRuntimeServices.Default).QuarantineCleanup;
 
     private readonly IUploadJobEventNotifier _eventNotifier =
-        eventNotifier ?? new DefaultUploadJobEventNotifier();
+        (runtimeServices ?? DefaultUploadJobRuntimeServices.Default).EventNotifier;
 
-    private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
+    private readonly IUploadProgressNotifier? _progressNotifier =
+        (runtimeServices ?? DefaultUploadJobRuntimeServices.Default).ProgressNotifier;
+
+    private readonly TimeProvider _timeProvider =
+        (runtimeServices ?? DefaultUploadJobRuntimeServices.Default).TimeProvider;
 
     public async Task<IResult> ExecuteAsync(
         HttpContext context,
@@ -88,7 +89,7 @@ public sealed class DefaultAsyncUploadExecutor(
         var effective = pipeline.EffectiveLimits(configured);
         source.ConfigureRequest(context, effective);
 
-        var rawProgress = progressNotifier?.ForUser(userId, jobId);
+        var rawProgress = _progressNotifier?.ForUser(userId, jobId);
         var pipelineProgress = rawProgress is null ? null : source.CreateProgress(context, rawProgress);
         var sourceProgress = pipelineProgress ?? NullUploadProgress.Instance;
 
@@ -311,10 +312,10 @@ public sealed class DefaultAsyncUploadExecutor(
                 cancellationToken: CancellationToken.None).ConfigureAwait(false);
         }
 
-        if (progressNotifier is not null)
+        if (_progressNotifier is not null)
         {
             await UploadPipeline.ReportAsync(
-                progressNotifier.ForUser(userId, jobId),
+                _progressNotifier.ForUser(userId, jobId),
                 new UploadProgress(UploadStage.Canceled),
                 CancellationToken.None).ConfigureAwait(false);
         }

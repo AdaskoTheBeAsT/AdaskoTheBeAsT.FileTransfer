@@ -41,156 +41,196 @@ internal sealed class GrpcUploadExecutor(IServiceProvider services) : IGrpcUploa
         IUploadProgress? progress,
         CancellationToken cancellationToken)
     {
-        var fields = new List<UploadField>();
-        Stream? activeWriter = null;
-        var activeFileNumber = 0;
-        long activeFileWritten = 0;
-        long? activeDeclaredLength = null;
-        long totalReceivedBytes = 0;
+        await using var state = new ReceiveState(workspace, progress);
 
-        try
+        while (await requestStream.MoveNext(cancellationToken).ConfigureAwait(false))
         {
-            while (await requestStream.MoveNext(cancellationToken).ConfigureAwait(false))
-            {
-                var frame = readFrame(requestStream.Current);
-
-                if (frame.Field is { } field)
-                {
-                    if (fields.Count >= workspace.Limits.MaxFields)
-                    {
-                        throw new UploadRejectedException(UploadError.InvalidUpload, "Too many metadata fields.");
-                    }
-
-                    var fieldByteCount =
-                        Encoding.UTF8.GetByteCount(field.Name) + Encoding.UTF8.GetByteCount(field.Value);
-                    if (fieldByteCount > workspace.Limits.MaxFieldBytes)
-                    {
-                        throw new UploadRejectedException(
-                            UploadError.TooLarge,
-                            "Metadata field exceeds the configured byte limit.");
-                    }
-
-                    fields.Add(field);
-                }
-
-                if (frame.FileStart is { } start)
-                {
-                    await CloseActiveFileAsync(activeWriter, activeFileWritten, activeDeclaredLength)
-                        .ConfigureAwait(false);
-                    activeWriter = null;
-
-                    if (frame.DeclaredLength is < 0)
-                    {
-                        throw new UploadRejectedException(
-                            UploadError.InvalidUpload,
-                            "Declared file length must be positive.");
-                    }
-
-                    if (frame.DeclaredLength is > 0 and var declared)
-                    {
-                        if (declared > workspace.Limits.MaxFileBytes)
-                        {
-                            throw new UploadRejectedException(
-                                UploadError.TooLarge,
-                                "Declared file length exceeds the maximum allowed file size.");
-                        }
-
-                        activeDeclaredLength = declared;
-                    }
-                    else
-                    {
-                        activeDeclaredLength = null;
-                    }
-
-                    (_, activeWriter) = workspace.CreateFile(start);
-                    activeFileNumber++;
-                    activeFileWritten = 0;
-                    await UploadPipeline.ReportAsync(
-                        progress,
-                        new UploadProgress(UploadStage.Receiving, activeFileNumber, 0, activeDeclaredLength),
-                        cancellationToken).ConfigureAwait(false);
-                }
-
-                if (!frame.Data.IsEmpty)
-                {
-                    if (activeWriter is null)
-                    {
-                        throw new UploadRejectedException(
-                            UploadError.InvalidUpload,
-                            "Received file data before a file header.");
-                    }
-
-                    if (activeDeclaredLength is { } declared && activeFileWritten + frame.Data.Length > declared)
-                    {
-                        throw new UploadRejectedException(
-                            UploadError.InvalidUpload,
-                            "Received more bytes than the declared file length.");
-                    }
-
-                    await activeWriter.WriteAsync(frame.Data, cancellationToken).ConfigureAwait(false);
-                    activeFileWritten += frame.Data.Length;
-                    totalReceivedBytes += frame.Data.Length;
-                    await UploadPipeline.ReportAsync(
-                        progress,
-                        new UploadProgress(
-                            UploadStage.Receiving,
-                            activeFileNumber,
-                            activeFileWritten,
-                            activeDeclaredLength),
-                        cancellationToken).ConfigureAwait(false);
-                }
-
-                if (frame.EndOfFile)
-                {
-                    if (activeWriter is null)
-                    {
-                        throw new UploadRejectedException(
-                            UploadError.InvalidUpload,
-                            "Received end-of-file marker with no active file.");
-                    }
-
-                    await CloseActiveFileAsync(activeWriter, activeFileWritten, activeDeclaredLength)
-                        .ConfigureAwait(false);
-                    activeWriter = null;
-                    activeFileWritten = 0;
-                    activeDeclaredLength = null;
-                }
-            }
-
-            await CloseActiveFileAsync(activeWriter, activeFileWritten, activeDeclaredLength).ConfigureAwait(false);
-            activeWriter = null;
-
-            await UploadPipeline.ReportAsync(
-                progress,
-                new UploadProgress(UploadStage.Receiving, null, totalReceivedBytes, totalReceivedBytes),
-                cancellationToken).ConfigureAwait(false);
-            return fields.AsReadOnly();
+            var frame = readFrame(requestStream.Current);
+            await state.ApplyFrameAsync(frame, cancellationToken).ConfigureAwait(false);
         }
-        finally
-        {
-            if (activeWriter is not null)
-            {
-                await activeWriter.DisposeAsync().ConfigureAwait(false);
-            }
-        }
+
+        return await state.CompleteAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    private static async Task CloseActiveFileAsync(
-        Stream? writer,
-        long written,
-        long? declaredLength)
+    private sealed class ReceiveState(
+        UploadWorkspace workspace,
+        IUploadProgress? progress) : IAsyncDisposable
     {
-        if (writer is null)
+        private readonly List<UploadField> _fields = [];
+        private Stream? _activeWriter;
+        private int _activeFileNumber;
+        private long _activeFileWritten;
+        private long? _activeDeclaredLength;
+        private long _totalReceivedBytes;
+
+        public async Task ApplyFrameAsync(
+            GrpcUploadFrame frame,
+            CancellationToken cancellationToken)
         {
-            return;
+            if (frame.Field is { } field)
+            {
+                AppendField(field);
+            }
+
+            if (frame.FileStart is { } start)
+            {
+                await StartFileAsync(start, frame.DeclaredLength, cancellationToken).ConfigureAwait(false);
+            }
+
+            if (!frame.Data.IsEmpty)
+            {
+                await WriteChunkAsync(frame.Data, cancellationToken).ConfigureAwait(false);
+            }
+
+            if (frame.EndOfFile)
+            {
+                await EndFileAsync().ConfigureAwait(false);
+            }
         }
 
-        await writer.DisposeAsync().ConfigureAwait(false);
-        if (declaredLength is { } expected && written != expected)
+        public async Task<IReadOnlyList<UploadField>> CompleteAsync(CancellationToken cancellationToken)
         {
-            throw new UploadRejectedException(
-                UploadError.InvalidUpload,
-                "Received byte count did not match the declared file length.");
+            await CloseActiveFileAsync().ConfigureAwait(false);
+            await UploadPipeline.ReportAsync(
+                progress,
+                new UploadProgress(UploadStage.Receiving, null, _totalReceivedBytes, _totalReceivedBytes),
+                cancellationToken).ConfigureAwait(false);
+            return _fields.AsReadOnly();
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            if (_activeWriter is not null)
+            {
+                var writer = _activeWriter;
+                _activeWriter = null;
+                await writer.DisposeAsync().ConfigureAwait(false);
+            }
+        }
+
+        private void AppendField(UploadField field)
+        {
+            if (_fields.Count >= workspace.Limits.MaxFields)
+            {
+                throw new UploadRejectedException(UploadError.InvalidUpload, "Too many metadata fields.");
+            }
+
+            var fieldByteCount =
+                Encoding.UTF8.GetByteCount(field.Name) + Encoding.UTF8.GetByteCount(field.Value);
+            if (fieldByteCount > workspace.Limits.MaxFieldBytes)
+            {
+                throw new UploadRejectedException(
+                    UploadError.TooLarge,
+                    "Metadata field exceeds the configured byte limit.");
+            }
+
+            _fields.Add(field);
+        }
+
+        private async Task StartFileAsync(
+            IncomingUpload start,
+            long? declaredLength,
+            CancellationToken cancellationToken)
+        {
+            await CloseActiveFileAsync().ConfigureAwait(false);
+            _activeDeclaredLength = ValidateDeclaredLength(declaredLength, workspace.Limits.MaxFileBytes);
+
+            (_, _activeWriter) = workspace.CreateFile(start);
+            _activeFileNumber++;
+            _activeFileWritten = 0;
+            await UploadPipeline.ReportAsync(
+                progress,
+                new UploadProgress(UploadStage.Receiving, _activeFileNumber, 0, _activeDeclaredLength),
+                cancellationToken).ConfigureAwait(false);
+        }
+
+        private async Task WriteChunkAsync(
+            ReadOnlyMemory<byte> data,
+            CancellationToken cancellationToken)
+        {
+            if (_activeWriter is null)
+            {
+                throw new UploadRejectedException(
+                    UploadError.InvalidUpload,
+                    "Received file data before a file header.");
+            }
+
+            if (_activeDeclaredLength is { } declared && _activeFileWritten + data.Length > declared)
+            {
+                throw new UploadRejectedException(
+                    UploadError.InvalidUpload,
+                    "Received more bytes than the declared file length.");
+            }
+
+            await _activeWriter.WriteAsync(data, cancellationToken).ConfigureAwait(false);
+            _activeFileWritten += data.Length;
+            _totalReceivedBytes += data.Length;
+            await UploadPipeline.ReportAsync(
+                progress,
+                new UploadProgress(
+                    UploadStage.Receiving,
+                    _activeFileNumber,
+                    _activeFileWritten,
+                    _activeDeclaredLength),
+                cancellationToken).ConfigureAwait(false);
+        }
+
+        private async Task EndFileAsync()
+        {
+            if (_activeWriter is null)
+            {
+                throw new UploadRejectedException(
+                    UploadError.InvalidUpload,
+                    "Received end-of-file marker with no active file.");
+            }
+
+            await CloseActiveFileAsync().ConfigureAwait(false);
+            _activeFileWritten = 0;
+            _activeDeclaredLength = null;
+        }
+
+        private async Task CloseActiveFileAsync()
+        {
+            var writer = _activeWriter;
+            if (writer is null)
+            {
+                return;
+            }
+
+            _activeWriter = null;
+            await writer.DisposeAsync().ConfigureAwait(false);
+            if (_activeDeclaredLength is { } expected && _activeFileWritten != expected)
+            {
+                throw new UploadRejectedException(
+                    UploadError.InvalidUpload,
+                    "Received byte count did not match the declared file length.");
+            }
+        }
+
+        private static long? ValidateDeclaredLength(
+            long? declaredLength,
+            long maxFileBytes)
+        {
+            if (declaredLength is < 0)
+            {
+                throw new UploadRejectedException(
+                    UploadError.InvalidUpload,
+                    "Declared file length must be positive.");
+            }
+
+            if (declaredLength is > 0 and var declared)
+            {
+                if (declared > maxFileBytes)
+                {
+                    throw new UploadRejectedException(
+                        UploadError.TooLarge,
+                        "Declared file length exceeds the maximum allowed file size.");
+                }
+
+                return declared;
+            }
+
+            return null;
         }
     }
 }

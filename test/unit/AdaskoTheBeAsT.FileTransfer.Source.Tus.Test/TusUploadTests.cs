@@ -317,7 +317,9 @@ public sealed class TusUploadTests : IDisposable
             ct);
         using (var chunk = new MemoryStream(Encoding.UTF8.GetBytes("0123456789")))
         {
-            var append = await store1.AppendAsync(created.Id, "alice", 0, chunk, chunk.Length, null, null, ct);
+            var append = await store1.AppendAsync(
+                new TusAppendRequest(created.Id, "alice", 0, chunk, chunk.Length),
+                ct);
             append.Status.Should().Be(TusAppendStatus.Appended);
             append.NewOffset.Should().Be(10);
         }

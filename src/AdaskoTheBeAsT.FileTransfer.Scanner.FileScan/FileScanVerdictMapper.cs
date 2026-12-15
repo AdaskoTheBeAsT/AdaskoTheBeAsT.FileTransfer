@@ -11,6 +11,9 @@ namespace AdaskoTheBeAsT.FileTransfer.Scanner.FileScan;
 
 internal static class FileScanVerdictMapper
 {
+    private const string HttpScannerName = "FileScan.Http";
+    private const string EngineScannerName = "FileScan.Engine";
+
     public static ScanEngineOptions? CloneScanOptions(ScanEngineOptions? source) =>
         source is null ? null : source with { };
 
@@ -54,7 +57,7 @@ internal static class FileScanVerdictMapper
         {
             return new UploadScanResult(
                 verdict,
-                "FileScan.Http",
+                HttpScannerName,
                 0,
                 Duration: elapsed,
                 ErrorMessage: "FileScan service returned an empty scan response.");
@@ -76,7 +79,7 @@ internal static class FileScanVerdictMapper
 
         return new UploadScanResult(
             verdict,
-            "FileScan.Http",
+            HttpScannerName,
             result.ScannedBytes,
             Findings: findings.Count > 0 ? findings : null,
             Engines: engines.Count > 0 ? engines : null,
@@ -116,7 +119,7 @@ internal static class FileScanVerdictMapper
         {
             return new UploadScanResult(
                 verdict,
-                "FileScan.Engine",
+                EngineScannerName,
                 0,
                 Duration: elapsed,
                 ErrorMessage: "Scan engine returned a null result.");
@@ -136,7 +139,7 @@ internal static class FileScanVerdictMapper
 
         return new UploadScanResult(
             verdict,
-            string.IsNullOrWhiteSpace(result.EngineName) ? "FileScan.Engine" : result.EngineName,
+            string.IsNullOrWhiteSpace(result.EngineName) ? EngineScannerName : result.EngineName,
             result.ScannedBytes,
             Findings: findings.Count > 0 ? findings : null,
             Engines: engines.Count > 0 ? engines : null,
@@ -195,7 +198,7 @@ internal static class FileScanVerdictMapper
         {
             return new UploadScanResult(
                 verdict,
-                "FileScan.Http",
+                HttpScannerName,
                 0,
                 Duration: elapsed,
                 ErrorMessage: "FileScan reference scan returned an empty response.");
@@ -220,7 +223,7 @@ internal static class FileScanVerdictMapper
 
         return new UploadScanResult(
             verdict,
-            "FileScan.Http",
+            HttpScannerName,
             result.ScannedBytes,
             Findings: findings.Count > 0 ? findings : null,
             Engines: engines.Count > 0 ? engines : null,

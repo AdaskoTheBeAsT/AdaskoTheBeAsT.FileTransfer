@@ -170,46 +170,9 @@ public sealed class CompositeUploadMimeDetector : IUploadMimeDetector
                     .ConfigureAwait(false);
                 results.Add(current);
 
-                var detectedMime = string.IsNullOrWhiteSpace(current.MimeType) ? null : current.MimeType.Trim();
-                switch (_strategy)
+                if (TryShortCircuitSequential(current, fileName, ref agreedMime, out var shortCircuit))
                 {
-                    case UploadMimeDetectionStrategy.FirstDetected:
-                        if (detectedMime is not null)
-                        {
-                            return NormalizeResult(current, detectedMime, fileName);
-                        }
-
-                        break;
-                    case UploadMimeDetectionStrategy.Unanimous:
-                        if (detectedMime is null)
-                        {
-                            return EmptyResult(fileName);
-                        }
-
-                        if (agreedMime is null)
-                        {
-                            agreedMime = detectedMime;
-                        }
-                        else if (!string.Equals(agreedMime, detectedMime, StringComparison.OrdinalIgnoreCase))
-                        {
-                            return EmptyResult(fileName);
-                        }
-
-                        break;
-                    case UploadMimeDetectionStrategy.Consensus:
-                        if (detectedMime is not null)
-                        {
-                            if (agreedMime is null)
-                            {
-                                agreedMime = detectedMime;
-                            }
-                            else if (!string.Equals(agreedMime, detectedMime, StringComparison.OrdinalIgnoreCase))
-                            {
-                                return EmptyResult(fileName);
-                            }
-                        }
-
-                        break;
+                    return shortCircuit;
                 }
             }
         }
@@ -219,6 +182,41 @@ public sealed class CompositeUploadMimeDetector : IUploadMimeDetector
         }
 
         return CombineResults(results, fileName);
+    }
+
+    private bool TryShortCircuitSequential(
+        UploadMimeDetectionResult current,
+        string? fileName,
+        ref string? agreedMime,
+        out UploadMimeDetectionResult shortCircuit)
+    {
+        var detectedMime = NormalizeMime(current.MimeType);
+        if (_strategy == UploadMimeDetectionStrategy.FirstDetected)
+        {
+            if (detectedMime is not null)
+            {
+                shortCircuit = NormalizeResult(current, detectedMime, fileName);
+                return true;
+            }
+
+            shortCircuit = default!;
+            return false;
+        }
+
+        if (detectedMime is null)
+        {
+            shortCircuit = EmptyResult(fileName);
+            return _strategy == UploadMimeDetectionStrategy.Unanimous;
+        }
+
+        if (!TryAgreeMime(detectedMime, ref agreedMime))
+        {
+            shortCircuit = EmptyResult(fileName);
+            return true;
+        }
+
+        shortCircuit = default!;
+        return false;
     }
 
     private async ValueTask<UploadMimeDetectionResult> DetectParallelAsync(
@@ -248,16 +246,7 @@ public sealed class CompositeUploadMimeDetector : IUploadMimeDetector
     {
         if (_strategy == UploadMimeDetectionStrategy.FirstDetected)
         {
-            for (var i = 0; i < results.Count; i++)
-            {
-                var candidate = results[i];
-                if (!string.IsNullOrWhiteSpace(candidate.MimeType))
-                {
-                    return NormalizeResult(candidate, candidate.MimeType.Trim(), fileName);
-                }
-            }
-
-            return EmptyResult(fileName);
+            return FindFirstDetectedResult(results, fileName);
         }
 
         string? agreedMime = null;
@@ -268,7 +257,7 @@ public sealed class CompositeUploadMimeDetector : IUploadMimeDetector
         for (var i = 0; i < results.Count; i++)
         {
             var current = results[i];
-            var mime = string.IsNullOrWhiteSpace(current.MimeType) ? null : current.MimeType.Trim();
+            var mime = NormalizeMime(current.MimeType);
             if (mime is null)
             {
                 if (_strategy == UploadMimeDetectionStrategy.Unanimous)
@@ -279,26 +268,16 @@ public sealed class CompositeUploadMimeDetector : IUploadMimeDetector
                 continue;
             }
 
-            if (agreedMime is null)
-            {
-                agreedMime = mime;
-            }
-            else if (!string.Equals(agreedMime, mime, StringComparison.OrdinalIgnoreCase))
+            if (!TryAgreeMime(mime, ref agreedMime))
             {
                 return EmptyResult(fileName);
             }
 
-            var normalizedExt = UploadMimeExtensionMap.NormalizeExtension(current.Extension);
-            if (normalizedExt is not null)
-            {
-                preferredExtension ??= normalizedExt;
-                (knownExtensions ??= []).Add(normalizedExt);
-            }
-
-            if (current.ExtensionMatchesMimeType == true)
-            {
-                anyDetectorMatchedExtension = true;
-            }
+            CollectExtensionHints(
+                current,
+                ref preferredExtension,
+                ref knownExtensions,
+                ref anyDetectorMatchedExtension);
         }
 
         if (agreedMime is null)
@@ -307,14 +286,67 @@ public sealed class CompositeUploadMimeDetector : IUploadMimeDetector
         }
 
         var combined = UploadMimeExtensionMap.CreateResult(agreedMime, fileName, preferredExtension, knownExtensions);
-        if (anyDetectorMatchedExtension && !string.IsNullOrWhiteSpace(fileName) &&
-            combined.ExtensionMatchesMimeType != true)
+        return ApplyExtensionMatchOverride(combined, fileName, anyDetectorMatchedExtension);
+    }
+
+    private static UploadMimeDetectionResult FindFirstDetectedResult(
+        IReadOnlyList<UploadMimeDetectionResult> results,
+        string? fileName)
+    {
+        for (var i = 0; i < results.Count; i++)
         {
-            return combined with { ExtensionMatchesMimeType = true };
+            var candidate = results[i];
+            if (NormalizeMime(candidate.MimeType) is { } mime)
+            {
+                return NormalizeResult(candidate, mime, fileName);
+            }
         }
 
-        return combined;
+        return EmptyResult(fileName);
     }
+
+    private static void CollectExtensionHints(
+        UploadMimeDetectionResult current,
+        ref string? preferredExtension,
+        ref List<string>? knownExtensions,
+        ref bool anyDetectorMatchedExtension)
+    {
+        var normalizedExt = UploadMimeExtensionMap.NormalizeExtension(current.Extension);
+        if (normalizedExt is not null)
+        {
+            preferredExtension ??= normalizedExt;
+            (knownExtensions ??= []).Add(normalizedExt);
+        }
+
+        if (current.ExtensionMatchesMimeType == true)
+        {
+            anyDetectorMatchedExtension = true;
+        }
+    }
+
+    private static bool TryAgreeMime(
+        string candidateMime,
+        ref string? agreedMime)
+    {
+        if (agreedMime is null)
+        {
+            agreedMime = candidateMime;
+            return true;
+        }
+
+        return string.Equals(agreedMime, candidateMime, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string? NormalizeMime(string? mimeType) =>
+        string.IsNullOrWhiteSpace(mimeType) ? null : mimeType.Trim();
+
+    private static UploadMimeDetectionResult ApplyExtensionMatchOverride(
+        UploadMimeDetectionResult result,
+        string? fileName,
+        bool matchedByDetector) =>
+        matchedByDetector && !string.IsNullOrWhiteSpace(fileName) && result.ExtensionMatchesMimeType != true
+            ? result with { ExtensionMatchesMimeType = true }
+            : result;
 
     private static UploadMimeDetectionResult NormalizeResult(
         UploadMimeDetectionResult result,

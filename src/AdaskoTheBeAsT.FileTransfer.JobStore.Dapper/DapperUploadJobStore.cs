@@ -381,32 +381,36 @@ public sealed class DapperUploadJobStore : IUploadJobStore
         UploadJob job,
         string payloadJson)
     {
+        var isTerminal = job.IsTerminal ? 1 : 0;
         var customPayload = _dialect.CreatePayloadJsonParameter(payloadJson);
-        return customPayload is not null
-            ? new
+        if (customPayload is not null)
+        {
+            return new
             {
                 JobId = jobIdText,
                 job.OwnerId,
                 UploadMode = (int)job.Mode,
                 Status = (int)job.Status,
-                IsTerminal = job.IsTerminal ? 1 : 0,
+                IsTerminal = isTerminal,
                 CreatedAtUtcTicks = job.CreatedAtUtc.UtcTicks,
                 UpdatedAtUtcTicks = job.UpdatedAtUtc.UtcTicks,
                 ExpiresAtUtcTicks = job.ExpiresAtUtc?.UtcTicks,
                 PayloadJson = customPayload,
-            }
-            : new
-            {
-                JobId = jobIdText,
-                job.OwnerId,
-                UploadMode = (int)job.Mode,
-                Status = (int)job.Status,
-                IsTerminal = job.IsTerminal ? 1 : 0,
-                CreatedAtUtcTicks = job.CreatedAtUtc.UtcTicks,
-                UpdatedAtUtcTicks = job.UpdatedAtUtc.UtcTicks,
-                ExpiresAtUtcTicks = job.ExpiresAtUtc?.UtcTicks,
-                PayloadJson = payloadJson,
             };
+        }
+
+        return new
+        {
+            JobId = jobIdText,
+            job.OwnerId,
+            UploadMode = (int)job.Mode,
+            Status = (int)job.Status,
+            IsTerminal = isTerminal,
+            CreatedAtUtcTicks = job.CreatedAtUtc.UtcTicks,
+            UpdatedAtUtcTicks = job.UpdatedAtUtc.UtcTicks,
+            ExpiresAtUtcTicks = job.ExpiresAtUtc?.UtcTicks,
+            PayloadJson = payloadJson,
+        };
     }
 
     private object CreateTransitionParameters(
@@ -415,28 +419,32 @@ public sealed class DapperUploadJobStore : IUploadJobStore
         UploadJob updated,
         string payloadJson)
     {
+        var isTerminal = updated.IsTerminal ? 1 : 0;
         var customPayload = _dialect.CreatePayloadJsonParameter(payloadJson);
-        return customPayload is not null
-            ? new
+        if (customPayload is not null)
+        {
+            return new
             {
                 Status = (int)updated.Status,
-                IsTerminal = updated.IsTerminal ? 1 : 0,
+                IsTerminal = isTerminal,
                 UpdatedAtUtcTicks = updated.UpdatedAtUtc.UtcTicks,
                 ExpiresAtUtcTicks = updated.ExpiresAtUtc?.UtcTicks,
                 PayloadJson = customPayload,
                 JobId = jobIdText,
                 ExpectedStatus = (int)expectedStatus,
-            }
-            : new
-            {
-                Status = (int)updated.Status,
-                IsTerminal = updated.IsTerminal ? 1 : 0,
-                UpdatedAtUtcTicks = updated.UpdatedAtUtc.UtcTicks,
-                ExpiresAtUtcTicks = updated.ExpiresAtUtc?.UtcTicks,
-                PayloadJson = payloadJson,
-                JobId = jobIdText,
-                ExpectedStatus = (int)expectedStatus,
             };
+        }
+
+        return new
+        {
+            Status = (int)updated.Status,
+            IsTerminal = isTerminal,
+            UpdatedAtUtcTicks = updated.UpdatedAtUtc.UtcTicks,
+            ExpiresAtUtcTicks = updated.ExpiresAtUtc?.UtcTicks,
+            PayloadJson = payloadJson,
+            JobId = jobIdText,
+            ExpectedStatus = (int)expectedStatus,
+        };
     }
 
     private object CreateCasUpdateParameters(
@@ -445,28 +453,32 @@ public sealed class DapperUploadJobStore : IUploadJobStore
         UploadJob next,
         string payloadJson)
     {
+        var isTerminal = next.IsTerminal ? 1 : 0;
         var customPayload = _dialect.CreatePayloadJsonParameter(payloadJson);
-        return customPayload is not null
-            ? new
+        if (customPayload is not null)
+        {
+            return new
             {
                 Status = (int)next.Status,
-                IsTerminal = next.IsTerminal ? 1 : 0,
+                IsTerminal = isTerminal,
                 UpdatedAtUtcTicks = next.UpdatedAtUtc.UtcTicks,
                 ExpiresAtUtcTicks = next.ExpiresAtUtc?.UtcTicks,
                 PayloadJson = customPayload,
                 JobId = jobIdText,
                 ExpectedRowVersion = expectedRowVersion,
-            }
-            : new
-            {
-                Status = (int)next.Status,
-                IsTerminal = next.IsTerminal ? 1 : 0,
-                UpdatedAtUtcTicks = next.UpdatedAtUtc.UtcTicks,
-                ExpiresAtUtcTicks = next.ExpiresAtUtc?.UtcTicks,
-                PayloadJson = payloadJson,
-                JobId = jobIdText,
-                ExpectedRowVersion = expectedRowVersion,
             };
+        }
+
+        return new
+        {
+            Status = (int)next.Status,
+            IsTerminal = isTerminal,
+            UpdatedAtUtcTicks = next.UpdatedAtUtc.UtcTicks,
+            ExpiresAtUtcTicks = next.ExpiresAtUtc?.UtcTicks,
+            PayloadJson = payloadJson,
+            JobId = jobIdText,
+            ExpectedRowVersion = expectedRowVersion,
+        };
     }
 
     private static string FormatJobId(Guid jobId) => jobId.ToString("D");
@@ -488,7 +500,7 @@ public sealed class DapperUploadJobStore : IUploadJobStore
         return results;
     }
 
-    private sealed class JobVersionedRow
+    internal sealed class JobVersionedRow
     {
         public long RowVersion { get; init; }
 

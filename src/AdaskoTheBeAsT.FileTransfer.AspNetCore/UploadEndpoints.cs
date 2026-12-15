@@ -140,87 +140,117 @@ public static class UploadEndpoints
 
         ValidateDownloadEndpointRegistrations(endpoints.ServiceProvider, options);
 
-        var routeParam = options.RouteIdParameter;
-        var defaultTargetName = options.TargetName;
-        var defaultCacheControl = options.CacheControl;
-        var enableRange = options.EnableRangeProcessing;
-        var resolveFileAsync = options.ResolveFileAsync;
+        var snapshot = new DownloadRouteConfig(
+            options.RouteIdParameter,
+            options.TargetName,
+            options.CacheControl,
+            options.EnableRangeProcessing,
+            options.ResolveFileAsync);
 
         return endpoints.MapMethods(
-            pattern,
-            DownloadHttpMethods,
-            async (
-                HttpContext context,
-                IHttpDownloadExecutor executor) =>
-            {
-                if (context.User.FindFirstValue(ClaimTypes.NameIdentifier) is not { Length: > 0 })
-                {
-                    return Results.Forbid();
-                }
-
-                var rawId = context.Request.RouteValues[routeParam]?.ToString();
-                if (string.IsNullOrWhiteSpace(rawId))
-                {
-                    return Results.Json(
-                        new { error = nameof(DownloadError.InvalidRequest) },
-                        statusCode: StatusCodes.Status400BadRequest);
-                }
-
-                DownloadExecutionOptions execution;
-                if (resolveFileAsync is not null)
-                {
-                    var resolution = await resolveFileAsync(context, rawId, context.RequestAborted)
-                        .ConfigureAwait(false);
-                    if (resolution is null || resolution.Kind == DownloadResolutionKind.NotFound)
-                    {
-                        return Results.Json(
-                            new { error = nameof(DownloadError.NotFound) },
-                            statusCode: StatusCodes.Status404NotFound);
-                    }
-
-                    if (resolution.Kind == DownloadResolutionKind.Forbid)
-                    {
-                        return Results.Forbid();
-                    }
-
-                    execution = new DownloadExecutionOptions
-                    {
-                        TargetName =
-                            string.IsNullOrWhiteSpace(resolution.TargetName)
-                                ? defaultTargetName
-                                : resolution.TargetName,
-                        Id = resolution.Id!,
-                        FileName = resolution.FileName,
-                        ContentType = resolution.ContentType,
-                        Inline = resolution.Inline,
-                        CacheControl = resolution.CacheControl ?? defaultCacheControl,
-                        EnableRangeProcessing = enableRange,
-                        IfMatch = resolution.IfMatch,
-                    };
-                }
-                else
-                {
-                    execution = new DownloadExecutionOptions
-                    {
-                        TargetName = defaultTargetName,
-                        Id = rawId,
-                        CacheControl = defaultCacheControl,
-                        EnableRangeProcessing = enableRange,
-                    };
-                }
-
-                try
-                {
-                    await executor.ExecuteAsync(context, execution, progress: null, context.RequestAborted)
-                        .ConfigureAwait(false);
-                    return Results.Empty;
-                }
-                catch (DownloadFailedException error) when (!context.Response.HasStarted)
-                {
-                    return ToResult(error, context.Response);
-                }
-            }).RequireAuthorization(options.AuthorizationPolicy).RequireAuthorization();
+                pattern,
+                DownloadHttpMethods,
+                (
+                    HttpContext context,
+                    IHttpDownloadExecutor executor) => HandleFileDownloadAsync(context, executor, snapshot))
+            .RequireAuthorization(options.AuthorizationPolicy)
+            .RequireAuthorization();
     }
+
+    private static async Task<IResult> HandleFileDownloadAsync(
+        HttpContext context,
+        IHttpDownloadExecutor executor,
+        DownloadRouteConfig config)
+    {
+        if (context.User.FindFirstValue(ClaimTypes.NameIdentifier) is not { Length: > 0 })
+        {
+            return Results.Forbid();
+        }
+
+        var rawId = context.Request.RouteValues[config.RouteParam]?.ToString();
+        if (string.IsNullOrWhiteSpace(rawId))
+        {
+            return Results.Json(
+                new { error = nameof(DownloadError.InvalidRequest) },
+                statusCode: StatusCodes.Status400BadRequest);
+        }
+
+        var (execution, errorResult) = await ResolveDownloadExecutionAsync(context, rawId, config)
+            .ConfigureAwait(false);
+        if (errorResult is not null)
+        {
+            return errorResult;
+        }
+
+        try
+        {
+            await executor.ExecuteAsync(context, execution!, progress: null, context.RequestAborted)
+                .ConfigureAwait(false);
+            return Results.Empty;
+        }
+        catch (DownloadFailedException error) when (!context.Response.HasStarted)
+        {
+            return ToResult(error, context.Response);
+        }
+    }
+
+    private static async Task<(DownloadExecutionOptions? Execution, IResult? ErrorResult)>
+        ResolveDownloadExecutionAsync(
+            HttpContext context,
+            string rawId,
+            DownloadRouteConfig config)
+    {
+        if (config.ResolveFileAsync is null)
+        {
+            return (
+                new DownloadExecutionOptions
+                {
+                    TargetName = config.DefaultTargetName,
+                    Id = rawId,
+                    CacheControl = config.DefaultCacheControl,
+                    EnableRangeProcessing = config.EnableRange,
+                },
+                null);
+        }
+
+        var resolution = await config.ResolveFileAsync(context, rawId, context.RequestAborted).ConfigureAwait(false);
+        if (resolution is null || resolution.Kind == DownloadResolutionKind.NotFound)
+        {
+            return (
+                null,
+                Results.Json(
+                    new { error = nameof(DownloadError.NotFound) },
+                    statusCode: StatusCodes.Status404NotFound));
+        }
+
+        if (resolution.Kind == DownloadResolutionKind.Forbid)
+        {
+            return (null, Results.Forbid());
+        }
+
+        return (
+            new DownloadExecutionOptions
+            {
+                TargetName = string.IsNullOrWhiteSpace(resolution.TargetName)
+                    ? config.DefaultTargetName
+                    : resolution.TargetName,
+                Id = resolution.Id!,
+                FileName = resolution.FileName,
+                ContentType = resolution.ContentType,
+                Inline = resolution.Inline,
+                CacheControl = resolution.CacheControl ?? config.DefaultCacheControl,
+                EnableRangeProcessing = config.EnableRange,
+                IfMatch = resolution.IfMatch,
+            },
+            null);
+    }
+
+    private sealed record DownloadRouteConfig(
+        string RouteParam,
+        string DefaultTargetName,
+        string? DefaultCacheControl,
+        bool EnableRange,
+        Func<HttpContext, string, CancellationToken, ValueTask<DownloadResolution>>? ResolveFileAsync);
 
     /// <summary>Converts an <see cref="UploadRejectedException"/> into the standard HTTP error response.</summary>
     public static IResult ToResult(UploadRejectedException error)
@@ -254,14 +284,12 @@ public static class UploadEndpoints
         IServiceProvider serviceProvider,
         UploadEndpointOptions options)
     {
-        if (serviceProvider.GetService<IServiceProviderIsService>() is { } services)
+        if (serviceProvider.GetService<IServiceProviderIsService>() is { } services
+            && (!services.IsService(typeof(IUploadProgressNotifier))
+                || !services.IsService(typeof(IHttpUploadExecutor))))
         {
-            if (!services.IsService(typeof(IUploadProgressNotifier))
-                || !services.IsService(typeof(IHttpUploadExecutor)))
-            {
-                throw new InvalidOperationException(
-                    "ASP.NET Core upload endpoint services are not registered. Call AddAspNetCoreEndpoints() or AddUploadEndpoints().");
-            }
+            throw new InvalidOperationException(
+                "ASP.NET Core upload endpoint services are not registered. Call AddAspNetCoreEndpoints() or AddUploadEndpoints().");
         }
 
         if (serviceProvider.GetService<IServiceProviderIsKeyedService>() is { } keyedServices)

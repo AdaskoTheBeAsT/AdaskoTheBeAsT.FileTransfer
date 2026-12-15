@@ -71,7 +71,7 @@ public sealed class HotChocolateUploadTests : IDisposable
 
         var request = OperationRequestBuilder.New()
             .SetDocument("mutation ($files: [Upload!]!) { uploadMany(files: $files) { storageId fileName length } }")
-            .SetVariableValues(new Dictionary<string, object?> { ["files"] = new[] { "f0", "f1" } })
+            .SetVariableValues(new Dictionary<string, object?> { ["files"] = TwoFileVariableNames })
             .AddFile("f0", file1)
             .AddFile("f1", file2)
             .Build();
@@ -414,17 +414,18 @@ public sealed class HotChocolateUploadTests : IDisposable
         long Length,
         string? Tag);
 
+    private static readonly string[] TwoFileVariableNames = ["f0", "f1"];
+
     public sealed class Query
     {
-        public string Ping() => "pong";
+        public string Ping { get; } = "pong";
     }
 
-    public sealed class Mutation
+    public sealed class Mutation(IHotChocolateUploadExecutor executor)
     {
         public async Task<UploadedFilePayload> UploadSingleAsync(
             IFile file,
             string tag,
-            [Service] IHotChocolateUploadExecutor executor,
             CancellationToken cancellationToken)
         {
             var batch = await executor.ExecuteAsync(
@@ -445,7 +446,6 @@ public sealed class HotChocolateUploadTests : IDisposable
 
         public async Task<IReadOnlyList<UploadedFilePayload>> UploadManyAsync(
             IReadOnlyList<IFile> files,
-            [Service] IHotChocolateUploadExecutor executor,
             [Service] IUploadProgress? progress,
             CancellationToken cancellationToken)
         {
@@ -462,7 +462,6 @@ public sealed class HotChocolateUploadTests : IDisposable
 
         public async Task<UploadedFilePayload> UploadCustomAsync(
             IFile file,
-            [Service] IHotChocolateUploadExecutor executor,
             CancellationToken cancellationToken)
         {
             var batch = await executor.ExecuteAsync(
