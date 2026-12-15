@@ -371,18 +371,7 @@ public sealed class CompositeUploadScanner : IStagedUploadScanner, IDetailedUplo
                 continue;
             }
 
-            switch (item.Verdict)
-            {
-                case ScanVerdict.Infected:
-                    hasInfected = true;
-                    break;
-                case ScanVerdict.Incomplete:
-                    hasIncomplete = true;
-                    break;
-                case ScanVerdict.Unavailable:
-                    hasUnavailable = true;
-                    break;
-            }
+            RecordVerdictFlags(item.Verdict, ref hasInfected, ref hasIncomplete, ref hasUnavailable);
 
             if (firstError is null && !string.IsNullOrWhiteSpace(item.ErrorMessage))
             {
@@ -390,40 +379,11 @@ public sealed class CompositeUploadScanner : IStagedUploadScanner, IDetailedUplo
             }
 
             var itemFindings = item.EffectiveFindings;
-            for (var j = 0; j < itemFindings.Count; j++)
-            {
-                findings.Add(itemFindings[j]);
-            }
-
-            var itemEngines = item.EffectiveEngines;
-            if (itemEngines.Count > 0)
-            {
-                for (var j = 0; j < itemEngines.Count; j++)
-                {
-                    engines.Add(itemEngines[j]);
-                }
-            }
-            else
-            {
-                engines.Add(
-                    new UploadScanEngineOutcome(
-                        item.ScannerName,
-                        item.Verdict,
-                        item.ScannedBytes,
-                        RulesOrDatabaseVersion: item.RulesOrDatabaseVersion,
-                        Findings: itemFindings.Count > 0 ? itemFindings : null,
-                        Duration: item.Duration,
-                        ErrorMessage: item.ErrorMessage));
-            }
+            findings.AddRange(itemFindings);
+            AppendEngineOutcomes(item, itemFindings, engines);
         }
 
-        var combinedVerdict = hasInfected
-            ? ScanVerdict.Infected
-            : hasIncomplete
-                ? ScanVerdict.Incomplete
-                : hasUnavailable
-                    ? ScanVerdict.Unavailable
-                    : ScanVerdict.Clean;
+        var combinedVerdict = SelectCombinedVerdict(hasInfected, hasIncomplete, hasUnavailable);
 
         return new UploadScanResult(
             combinedVerdict,
@@ -433,5 +393,71 @@ public sealed class CompositeUploadScanner : IStagedUploadScanner, IDetailedUplo
             Engines: engines.Count > 0 ? engines : null,
             Duration: duration,
             ErrorMessage: firstError);
+    }
+
+    private static void RecordVerdictFlags(
+        ScanVerdict verdict,
+        ref bool hasInfected,
+        ref bool hasIncomplete,
+        ref bool hasUnavailable)
+    {
+        switch (verdict)
+        {
+            case ScanVerdict.Infected:
+                hasInfected = true;
+                break;
+            case ScanVerdict.Incomplete:
+                hasIncomplete = true;
+                break;
+            case ScanVerdict.Unavailable:
+                hasUnavailable = true;
+                break;
+        }
+    }
+
+    private static void AppendEngineOutcomes(
+        UploadScanResult item,
+        IReadOnlyList<UploadScanFinding> itemFindings,
+        List<UploadScanEngineOutcome> engines)
+    {
+        var itemEngines = item.EffectiveEngines;
+        if (itemEngines.Count > 0)
+        {
+            engines.AddRange(itemEngines);
+            return;
+        }
+
+        engines.Add(
+            new UploadScanEngineOutcome(
+                item.ScannerName,
+                item.Verdict,
+                item.ScannedBytes,
+                RulesOrDatabaseVersion: item.RulesOrDatabaseVersion,
+                Findings: itemFindings.Count > 0 ? itemFindings : null,
+                Duration: item.Duration,
+                ErrorMessage: item.ErrorMessage));
+    }
+
+    private static ScanVerdict SelectCombinedVerdict(
+        bool hasInfected,
+        bool hasIncomplete,
+        bool hasUnavailable)
+    {
+        if (hasInfected)
+        {
+            return ScanVerdict.Infected;
+        }
+
+        if (hasIncomplete)
+        {
+            return ScanVerdict.Incomplete;
+        }
+
+        if (hasUnavailable)
+        {
+            return ScanVerdict.Unavailable;
+        }
+
+        return ScanVerdict.Clean;
     }
 }

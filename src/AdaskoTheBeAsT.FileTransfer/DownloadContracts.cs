@@ -59,14 +59,12 @@ public sealed record DownloadRequest(
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(Id);
         Range?.Validate();
-        if (IfMatch is not null)
+        if (IfMatch is not null
+            && (string.IsNullOrWhiteSpace(IfMatch) || IfMatch.Contains('\r') || IfMatch.Contains('\n')))
         {
-            if (string.IsNullOrWhiteSpace(IfMatch) || IfMatch.Contains('\r') || IfMatch.Contains('\n'))
-            {
-                throw new ArgumentException(
-                    "ETag precondition must be non-empty and cannot contain line breaks.",
-                    nameof(IfMatch));
-            }
+            throw new ArgumentException(
+                "ETag precondition must be non-empty and cannot contain line breaks.",
+                nameof(IfMatch));
         }
     }
 }
@@ -107,6 +105,34 @@ public sealed record DownloadMetadata(
     bool SupportsRange,
     long BytesCopied);
 
+/// <summary>Optional metadata and cleanup callbacks for constructing a <see cref="DownloadResult"/>.</summary>
+public sealed record DownloadResultOptions
+{
+    /// <summary>Gets the number of bytes in the download content stream, if known.</summary>
+    public long? Length { get; init; }
+
+    /// <summary>Gets the stored content MIME type, if reported by storage.</summary>
+    public string? ContentType { get; init; }
+
+    /// <summary>Gets the storage version or ETag, if reported by storage.</summary>
+    public string? Version { get; init; }
+
+    /// <summary>Gets the last-modified timestamp, if reported by storage.</summary>
+    public DateTimeOffset? LastModified { get; init; }
+
+    /// <summary>Gets the resolved byte range when storage satisfied a partial range request.</summary>
+    public DownloadContentRange? ContentRange { get; init; }
+
+    /// <summary>Gets whether this storage backend supports byte-range requests.</summary>
+    public bool SupportsRange { get; init; }
+
+    /// <summary>Gets an optional asynchronous cleanup callback invoked when the result is disposed.</summary>
+    public Func<ValueTask>? DisposeAsync { get; init; }
+
+    /// <summary>Gets an optional synchronous cleanup callback invoked when the result is disposed.</summary>
+    public Action? Dispose { get; init; }
+}
+
 /// <summary>
 /// Owns a live download <see cref="Stream"/> and its underlying transport or SDK resources (HTTP response, SSH/FTP/SMB
 /// session, file stream, etc.). Always dispose with <c>await using</c> when finished reading.
@@ -124,29 +150,45 @@ public sealed class DownloadResult : IAsyncDisposable, IDisposable
         string? version = null,
         DateTimeOffset? lastModified = null,
         DownloadContentRange? contentRange = null,
-        bool supportsRange = false,
-        Func<ValueTask>? disposeAsync = null,
-        Action? dispose = null)
+        bool supportsRange = false)
+        : this(
+            content,
+            new DownloadResultOptions
+            {
+                Length = length,
+                ContentType = contentType,
+                Version = version,
+                LastModified = lastModified,
+                ContentRange = contentRange,
+                SupportsRange = supportsRange,
+            })
     {
+    }
+
+    public DownloadResult(
+        Stream content,
+        DownloadResultOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
         Content = content ?? throw new ArgumentNullException(nameof(content));
         if (!content.CanRead)
         {
             throw new ArgumentException("Download content stream must be readable.", nameof(content));
         }
 
-        if (length is < 0)
+        if (options.Length is < 0)
         {
-            throw new ArgumentOutOfRangeException(nameof(length));
+            throw new ArgumentOutOfRangeException(nameof(options), "Download length cannot be negative.");
         }
 
-        Length = length;
-        ContentType = string.IsNullOrWhiteSpace(contentType) ? null : contentType;
-        Version = string.IsNullOrWhiteSpace(version) ? null : version;
-        LastModified = lastModified;
-        ContentRange = contentRange;
-        SupportsRange = supportsRange;
-        _disposeAsync = disposeAsync;
-        _dispose = dispose;
+        Length = options.Length;
+        ContentType = string.IsNullOrWhiteSpace(options.ContentType) ? null : options.ContentType;
+        Version = string.IsNullOrWhiteSpace(options.Version) ? null : options.Version;
+        LastModified = options.LastModified;
+        ContentRange = options.ContentRange;
+        SupportsRange = options.SupportsRange;
+        _disposeAsync = options.DisposeAsync;
+        _dispose = options.Dispose;
     }
 
     /// <summary>Gets the readable stream of file bytes.</summary>

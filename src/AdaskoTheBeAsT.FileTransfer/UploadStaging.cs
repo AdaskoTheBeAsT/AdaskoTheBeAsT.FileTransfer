@@ -101,7 +101,10 @@ public sealed class UploadStaging
                 directory.Delete(recursive: true);
                 removed++;
             }
-            catch (DirectoryNotFoundException) { }
+            catch (DirectoryNotFoundException)
+            {
+                // Directory was removed concurrently; nothing left to clean up.
+            }
         }
 
         return removed;
@@ -195,7 +198,10 @@ public sealed class UploadWorkspace
             {
                 Directory.Delete(_directory, recursive: true);
             }
-            catch (DirectoryNotFoundException) { }
+            catch (DirectoryNotFoundException)
+            {
+                // Workspace directory was never created or was already removed.
+            }
             catch (Exception ex) { failures.Add(ex); }
         }
         finally
@@ -261,7 +267,7 @@ public sealed class UploadWorkspace
         }
 
         public override void Flush() => _inner.Flush();
-        public override Task FlushAsync(CancellationToken token) => _inner.FlushAsync(token);
+        public override Task FlushAsync(CancellationToken cancellationToken) => _inner.FlushAsync(cancellationToken);
 
         public override long Seek(
             long offset,
@@ -291,15 +297,15 @@ public sealed class UploadWorkspace
             byte[] buffer,
             int offset,
             int count,
-            CancellationToken token) =>
-            WriteAsync(buffer.AsMemory(offset, count), token).AsTask();
+            CancellationToken cancellationToken) =>
+            WriteAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
 
         public override async ValueTask WriteAsync(
             ReadOnlyMemory<byte> buffer,
-            CancellationToken token = default)
+            CancellationToken cancellationToken = default)
         {
             RequireCapacity(buffer.Length);
-            await _inner.WriteAsync(buffer, token).ConfigureAwait(false);
+            await _inner.WriteAsync(buffer, cancellationToken).ConfigureAwait(false);
             _sha256?.AppendData(buffer.Span);
             Count(buffer.Length);
         }

@@ -49,7 +49,40 @@ public sealed class DefaultVerdictEvaluator : IVerdictEvaluator
                 targetFile.EngineVerdicts,
                 StringComparer.OrdinalIgnoreCase);
 
-        // Fail-closed TOCTOU version check.
+        if (TryDetectToctouMismatch(targetFile, result, merged) is { } toctouFailure)
+        {
+            return toctouFailure;
+        }
+
+        MergeEngineVerdicts(result, merged);
+
+        var detail = BuildDetail(result);
+
+        // Evaluate strict fail-closed precedence across all accumulated engine verdicts AND top-level verdict.
+        var topLevelMapped = MapVerdict(result.Verdict);
+        if (topLevelMapped != FileTransferScanVerdict.Clean)
+        {
+            return new FileVerdictEvaluation(topLevelMapped, detail, merged);
+        }
+
+        var worst = FindWorstVerdict(merged.Values);
+        if (worst.HasValue && worst.Value != FileTransferScanVerdict.Clean)
+        {
+            return new FileVerdictEvaluation(worst.Value, detail, merged);
+        }
+
+        var requiredEngines = Math.Max(1, job.ExpectedEngineCount);
+        var effectiveVerdict = merged.Count >= requiredEngines
+            ? FileTransferScanVerdict.Clean
+            : (FileTransferScanVerdict?)null;
+        return new FileVerdictEvaluation(effectiveVerdict, detail, merged);
+    }
+
+    private static FileVerdictEvaluation? TryDetectToctouMismatch(
+        UploadJobFile targetFile,
+        ScanJobResult result,
+        Dictionary<string, FileTransferScanVerdict> merged)
+    {
         if (!string.IsNullOrWhiteSpace(targetFile.QuarantineReceipt.Version)
             && !string.IsNullOrWhiteSpace(result.ScannedVersion)
             && !string.Equals(targetFile.QuarantineReceipt.Version, result.ScannedVersion, StringComparison.Ordinal))
@@ -61,7 +94,6 @@ public sealed class DefaultVerdictEvaluator : IVerdictEvaluator
                 merged);
         }
 
-        // Fail-closed TOCTOU byte-length check on Clean verdicts.
         if (result.Verdict == FileScanVerdict.Clean
             && result.ScannedBytes > 0
             && result.ScannedBytes != targetFile.File.Length)
@@ -73,55 +105,39 @@ public sealed class DefaultVerdictEvaluator : IVerdictEvaluator
                 merged);
         }
 
-        if (result.Engines.Count > 0)
-        {
-            for (var i = 0; i < result.Engines.Count; i++)
-            {
-                var engine = result.Engines[i];
-                var key = string.IsNullOrWhiteSpace(engine.EngineName) ? $"engine-{i}" : engine.EngineName.Trim();
-                var mappedEngineVerdict = MapVerdict(engine.Verdict);
-                if (merged.TryGetValue(key, out var existingEngineVerdict))
-                {
-                    merged[key] = CombinePrecedence(existingEngineVerdict, mappedEngineVerdict);
-                }
-                else
-                {
-                    merged[key] = mappedEngineVerdict;
-                }
-            }
-        }
-        else
+        return null;
+    }
+
+    private static void MergeEngineVerdicts(
+        ScanJobResult result,
+        Dictionary<string, FileTransferScanVerdict> merged)
+    {
+        if (result.Engines.Count == 0)
         {
             merged["filescan"] = MapVerdict(result.Verdict);
+            return;
         }
 
-        var detail = BuildDetail(result);
-
-        // Evaluate strict fail-closed precedence across all accumulated engine verdicts AND top-level verdict.
-        var topLevelMapped = MapVerdict(result.Verdict);
-        if (topLevelMapped != FileTransferScanVerdict.Clean)
+        for (var i = 0; i < result.Engines.Count; i++)
         {
-            return new FileVerdictEvaluation(topLevelMapped, detail, merged);
+            var engine = result.Engines[i];
+            var key = string.IsNullOrWhiteSpace(engine.EngineName) ? $"engine-{i}" : engine.EngineName.Trim();
+            var mappedEngineVerdict = MapVerdict(engine.Verdict);
+            merged[key] = merged.TryGetValue(key, out var existingEngineVerdict)
+                ? CombinePrecedence(existingEngineVerdict, mappedEngineVerdict)
+                : mappedEngineVerdict;
         }
+    }
 
+    private static FileTransferScanVerdict? FindWorstVerdict(IEnumerable<FileTransferScanVerdict> verdicts)
+    {
         FileTransferScanVerdict? worst = null;
-        foreach (var v in merged.Values)
+        foreach (var verdict in verdicts)
         {
-            worst = worst.HasValue ? CombinePrecedence(worst.Value, v) : v;
+            worst = worst.HasValue ? CombinePrecedence(worst.Value, verdict) : verdict;
         }
 
-        if (worst.HasValue && worst.Value != FileTransferScanVerdict.Clean)
-        {
-            return new FileVerdictEvaluation(worst.Value, detail, merged);
-        }
-
-        var requiredEngines = Math.Max(1, job.ExpectedEngineCount);
-        if (merged.Count >= requiredEngines)
-        {
-            return new FileVerdictEvaluation(FileTransferScanVerdict.Clean, detail, merged);
-        }
-
-        return new FileVerdictEvaluation(null, detail, merged);
+        return worst;
     }
 
     public string MapErrorCode(FileTransferScanVerdict verdict) =>

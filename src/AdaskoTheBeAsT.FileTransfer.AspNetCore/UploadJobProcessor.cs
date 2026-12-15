@@ -18,12 +18,11 @@ public sealed class DefaultUploadJobProcessor(
     IUploadJobStore jobStore,
     IUploadPromotionService promotionService,
     IUploadJobCancellationRegistry cancellationRegistry,
-    IQuarantineCleanupService? quarantineCleanup = null,
-    IUploadJobEventNotifier? eventNotifier = null,
-    IUploadProgressNotifier? progressNotifier = null,
-    TimeProvider? timeProvider = null,
+    IUploadJobRuntimeServices? runtimeServices = null,
     ILogger<DefaultUploadJobProcessor>? logger = null) : IUploadJobProcessor
 {
+    private const string Mode2ATag = "mode2a";
+
     private readonly IUploadExecutionScopeFactory _scopeFactory =
         scopeFactory ?? throw new ArgumentNullException(nameof(scopeFactory));
 
@@ -36,12 +35,16 @@ public sealed class DefaultUploadJobProcessor(
         cancellationRegistry ?? throw new ArgumentNullException(nameof(cancellationRegistry));
 
     private readonly IQuarantineCleanupService _quarantineCleanup =
-        quarantineCleanup ?? DefaultQuarantineCleanupService.Instance;
+        (runtimeServices ?? DefaultUploadJobRuntimeServices.Default).QuarantineCleanup;
 
     private readonly IUploadJobEventNotifier _eventNotifier =
-        eventNotifier ?? new DefaultUploadJobEventNotifier();
+        (runtimeServices ?? DefaultUploadJobRuntimeServices.Default).EventNotifier;
 
-    private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
+    private readonly IUploadProgressNotifier? _progressNotifier =
+        (runtimeServices ?? DefaultUploadJobRuntimeServices.Default).ProgressNotifier;
+
+    private readonly TimeProvider _timeProvider =
+        (runtimeServices ?? DefaultUploadJobRuntimeServices.Default).TimeProvider;
 
     private readonly ILogger<DefaultUploadJobProcessor> _logger =
         logger ?? NullLogger<DefaultUploadJobProcessor>.Instance;
@@ -50,10 +53,75 @@ public sealed class DefaultUploadJobProcessor(
         Guid jobId,
         CancellationToken hostStoppingToken)
     {
+        var scanningJob = await TryClaimJobForScanningAsync(jobId, hostStoppingToken).ConfigureAwait(false);
+        if (scanningJob is null)
+        {
+            return;
+        }
+
+        using var jobCts = _cancellationRegistry.Register(jobId, hostStoppingToken);
+        var token = jobCts.Token;
+        var progress = _progressNotifier?.ForUser(scanningJob.OwnerId, scanningJob.JobId);
+        var startTs = Stopwatch.GetTimestamp();
+        using var activity = FileTransferTelemetry.StartUploadActivity("FileTransfer.AsyncWorker.Process", Mode2ATag);
+        activity?.SetTag("filetransfer.job_id", jobId.ToString("D"));
+
+        using var scope = _scopeFactory.CreateScope();
+        var pipeline = scope.GetRequiredPipeline(scanningJob.PipelineName);
+        var storages = new JobStorages(
+            scope.GetRequiredUploadStorage(scanningJob.QuarantineTargetName),
+            scope.GetDownloadStorageOrDefault(scanningJob.QuarantineTargetName),
+            scope.GetRequiredUploadStorage(scanningJob.DestinationTargetName));
+
+        try
+        {
+            var (scannedFiles, nonCleanVerdict) = await ScanJobFilesAsync(
+                scanningJob,
+                pipeline.Scanner,
+                storages.QuarantineDownload,
+                progress,
+                token).ConfigureAwait(false);
+
+            if (nonCleanVerdict.HasValue)
+            {
+                await HandleNonCleanJobAsync(
+                    scanningJob,
+                    scannedFiles,
+                    nonCleanVerdict.Value,
+                    storages.QuarantineUpload,
+                    progress,
+                    startTs).ConfigureAwait(false);
+                return;
+            }
+
+            await PromoteAndCompleteJobAsync(scanningJob, scannedFiles, storages, progress, startTs, token)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested &&
+                                                 !hostStoppingToken.IsCancellationRequested)
+        {
+            await HandleCanceledJobAsync(scanningJob, storages.QuarantineUpload, progress, startTs)
+                .ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !hostStoppingToken.IsCancellationRequested)
+        {
+            await HandleFailedJobAsync(scanningJob, ex, storages.QuarantineUpload, progress, startTs)
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            _cancellationRegistry.Unregister(jobId, jobCts);
+        }
+    }
+
+    private async Task<UploadJob?> TryClaimJobForScanningAsync(
+        Guid jobId,
+        CancellationToken hostStoppingToken)
+    {
         var initial = await _jobStore.GetAsync(jobId, hostStoppingToken).ConfigureAwait(false);
         if (initial is null || initial.Status != UploadJobStatus.PendingScan)
         {
-            return;
+            return null;
         }
 
         var scanningJob = initial with
@@ -66,218 +134,214 @@ public sealed class DefaultUploadJobProcessor(
             UploadJobStatus.PendingScan,
             scanningJob,
             hostStoppingToken).ConfigureAwait(false);
-        if (!claimed)
+        return claimed ? scanningJob : null;
+    }
+
+    private static async Task<(List<UploadJobFile> ScannedFiles, ScanVerdict? NonCleanVerdict)> ScanJobFilesAsync(
+        UploadJob scanningJob,
+        IUploadScanner scanner,
+        IDownloadStorage? quarantineDownload,
+        IUploadProgress? progress,
+        CancellationToken token)
+    {
+        var scannedFiles = new List<UploadJobFile>(scanningJob.Files.Count);
+        for (var i = 0; i < scanningJob.Files.Count; i++)
+        {
+            token.ThrowIfCancellationRequested();
+            var item = scanningJob.Files[i];
+            var fileNumber = i + 1;
+
+            await UploadPipeline.ReportAsync(
+                progress,
+                new UploadProgress(UploadStage.Scanning, fileNumber, TotalBytes: item.File.Length),
+                token).ConfigureAwait(false);
+            await UploadPipeline.ReportFileAsync(
+                progress,
+                new UploadFileProgress(fileNumber, UploadStage.Scanning, UploadFileStageStatus.InProgress),
+                token).ConfigureAwait(false);
+
+            var (verdict, scannerDetail, engineVerdicts) = await ScanQuarantinedFileAsync(
+                scanner,
+                quarantineDownload,
+                item,
+                token).ConfigureAwait(false);
+
+            scannedFiles.Add(
+                item with
+                {
+                    Verdict = verdict,
+                    ScannerDetail = scannerDetail ?? item.ScannerDetail,
+                    EngineVerdicts = engineVerdicts ?? item.EngineVerdicts,
+                });
+            await UploadPipeline.ReportFileAsync(
+                progress,
+                new UploadFileProgress(fileNumber, UploadStage.Scanning, UploadFileStageStatus.Completed),
+                token).ConfigureAwait(false);
+
+            if (verdict != ScanVerdict.Clean)
+            {
+                return (scannedFiles, verdict);
+            }
+        }
+
+        return (scannedFiles, null);
+    }
+
+    private async Task PromoteAndCompleteJobAsync(
+        UploadJob scanningJob,
+        List<UploadJobFile> scannedFiles,
+        JobStorages storages,
+        IUploadProgress? progress,
+        long startTs,
+        CancellationToken token)
+    {
+        var promotingJob = scanningJob with
+        {
+            Status = UploadJobStatus.Promoting,
+            Files = scannedFiles,
+            UpdatedAtUtc = _timeProvider.GetUtcNow(),
+        };
+        var enteredPromoting = await _jobStore.TryTransitionAsync(
+            scanningJob.JobId,
+            UploadJobStatus.Scanning,
+            promotingJob,
+            token).ConfigureAwait(false);
+        if (!enteredPromoting)
         {
             return;
         }
 
-        using var jobCts = _cancellationRegistry.Register(jobId, hostStoppingToken);
-        var token = jobCts.Token;
-        var progress = progressNotifier?.ForUser(scanningJob.OwnerId, scanningJob.JobId);
-        var startTs = Stopwatch.GetTimestamp();
-        using var activity = FileTransferTelemetry.StartUploadActivity("FileTransfer.AsyncWorker.Process", "mode2a");
-        activity?.SetTag("filetransfer.job_id", jobId.ToString("D"));
+        await _eventNotifier.NotifyBestEffortAsync(
+                promotingJob,
+                UploadEventType.ScanCompleted,
+                CancellationToken.None)
+            .ConfigureAwait(false);
 
-        using var scope = _scopeFactory.CreateScope();
-        var pipeline = scope.GetRequiredPipeline(scanningJob.PipelineName);
-        var quarantineUpload = scope.GetRequiredUploadStorage(scanningJob.QuarantineTargetName);
-        var quarantineDownload = scope.GetDownloadStorageOrDefault(scanningJob.QuarantineTargetName);
-        var destinationUpload = scope.GetRequiredUploadStorage(scanningJob.DestinationTargetName);
+        var promotedFiles = await _promotionService.PromoteBatchAsync(
+            promotingJob,
+            storages.QuarantineUpload,
+            storages.QuarantineDownload,
+            storages.DestinationUpload,
+            progress,
+            token).ConfigureAwait(false);
 
-        try
+        var completedJob = promotingJob with
         {
-            var scannedFiles = new List<UploadJobFile>(scanningJob.Files.Count);
-            ScanVerdict? nonCleanVerdict = null;
+            Status = UploadJobStatus.Completed,
+            Files = promotedFiles,
+            UpdatedAtUtc = _timeProvider.GetUtcNow(),
+        };
+        var transitioned = await _jobStore.TryTransitionAsync(
+            scanningJob.JobId,
+            UploadJobStatus.Promoting,
+            completedJob,
+            CancellationToken.None).ConfigureAwait(false);
+        if (!transitioned)
+        {
+            return;
+        }
 
-            for (var i = 0; i < scanningJob.Files.Count; i++)
-            {
-                token.ThrowIfCancellationRequested();
-                var item = scanningJob.Files[i];
-                var fileNumber = i + 1;
-
-                await UploadPipeline.ReportAsync(
-                    progress,
-                    new UploadProgress(UploadStage.Scanning, fileNumber, TotalBytes: item.File.Length),
-                    token).ConfigureAwait(false);
-                await UploadPipeline.ReportFileAsync(
-                    progress,
-                    new UploadFileProgress(fileNumber, UploadStage.Scanning, UploadFileStageStatus.InProgress),
-                    token).ConfigureAwait(false);
-
-                var (verdict, scannerDetail, engineVerdicts) = await ScanQuarantinedFileAsync(
-                    pipeline.Scanner,
-                    quarantineDownload,
-                    item,
-                    token).ConfigureAwait(false);
-
-                scannedFiles.Add(
-                    item with
-                    {
-                        Verdict = verdict,
-                        ScannerDetail = scannerDetail ?? item.ScannerDetail,
-                        EngineVerdicts = engineVerdicts ?? item.EngineVerdicts,
-                    });
-                await UploadPipeline.ReportFileAsync(
-                    progress,
-                    new UploadFileProgress(fileNumber, UploadStage.Scanning, UploadFileStageStatus.Completed),
-                    token).ConfigureAwait(false);
-
-                if (verdict != ScanVerdict.Clean)
-                {
-                    nonCleanVerdict = verdict;
-                    break;
-                }
-            }
-
-            if (nonCleanVerdict.HasValue)
-            {
-                await HandleNonCleanJobAsync(
-                    scanningJob,
-                    scannedFiles,
-                    nonCleanVerdict.Value,
-                    quarantineUpload,
-                    progress,
-                    startTs).ConfigureAwait(false);
-                return;
-            }
-
-            var promotingJob = scanningJob with
-            {
-                Status = UploadJobStatus.Promoting,
-                Files = scannedFiles,
-                UpdatedAtUtc = _timeProvider.GetUtcNow(),
-            };
-            var enteredPromoting = await _jobStore.TryTransitionAsync(
-                jobId,
-                UploadJobStatus.Scanning,
-                promotingJob,
-                token).ConfigureAwait(false);
-            if (!enteredPromoting)
-            {
-                return;
-            }
-
-            await _eventNotifier.NotifyBestEffortAsync(
-                    promotingJob,
-                    UploadEventType.ScanCompleted,
-                    CancellationToken.None)
-                .ConfigureAwait(false);
-
-            var promotedFiles = await _promotionService.PromoteBatchAsync(
-                promotingJob,
-                quarantineUpload,
-                quarantineDownload,
-                destinationUpload,
+        var totalBytes = promotedFiles.Sum(f => f.File.Length);
+        FileTransferTelemetry.RecordUploadCompleted(
+            Mode2ATag,
+            "completed",
+            Stopwatch.GetElapsedTime(startTs).TotalMilliseconds,
+            totalBytes);
+        await UploadPipeline.ReportAsync(
                 progress,
-                token).ConfigureAwait(false);
-
-            var completedJob = promotingJob with
-            {
-                Status = UploadJobStatus.Completed,
-                Files = promotedFiles,
-                UpdatedAtUtc = _timeProvider.GetUtcNow(),
-            };
-            var transitioned = await _jobStore.TryTransitionAsync(
-                jobId,
-                UploadJobStatus.Promoting,
+                new UploadProgress(UploadStage.Completed),
+                CancellationToken.None)
+            .ConfigureAwait(false);
+        await _eventNotifier.NotifyBestEffortAsync(
                 completedJob,
-                CancellationToken.None).ConfigureAwait(false);
-            if (!transitioned)
-            {
-                return;
-            }
-
-            var totalBytes = promotedFiles.Sum(f => f.File.Length);
-            FileTransferTelemetry.RecordUploadCompleted(
-                "mode2a",
-                "completed",
-                Stopwatch.GetElapsedTime(startTs).TotalMilliseconds,
-                totalBytes);
-            await UploadPipeline.ReportAsync(
-                    progress,
-                    new UploadProgress(UploadStage.Completed),
-                    CancellationToken.None)
-                .ConfigureAwait(false);
-            await _eventNotifier.NotifyBestEffortAsync(
-                    completedJob,
-                    UploadEventType.UploadPromoted,
-                    CancellationToken.None)
-                .ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (token.IsCancellationRequested &&
-                                                 !hostStoppingToken.IsCancellationRequested)
-        {
-            await _quarantineCleanup.DeleteBestEffortAsync(
-                    quarantineUpload,
-                    scanningJob.Files,
-                    cancellationToken: CancellationToken.None)
-                .ConfigureAwait(false);
-            var canceledJob = scanningJob with
-            {
-                Status = UploadJobStatus.Canceled,
-                UpdatedAtUtc = _timeProvider.GetUtcNow(),
-                ErrorCode = "Canceled",
-                ErrorMessage = "Upload job was canceled.",
-            };
-            var updated = await _jobStore.TryUpdateAsync(
-                jobId,
-                current => current.IsTerminal ? null : canceledJob,
-                CancellationToken.None).ConfigureAwait(false);
-            if (updated is null)
-            {
-                return;
-            }
-
-            FileTransferTelemetry.RecordUploadCompleted(
-                "mode2a",
-                "canceled",
-                Stopwatch.GetElapsedTime(startTs).TotalMilliseconds);
-            await UploadPipeline.ReportAsync(progress, new UploadProgress(UploadStage.Canceled), CancellationToken.None)
-                .ConfigureAwait(false);
-            await _eventNotifier.NotifyBestEffortAsync(
-                    canceledJob,
-                    UploadEventType.UploadCanceled,
-                    CancellationToken.None)
-                .ConfigureAwait(false);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException || !hostStoppingToken.IsCancellationRequested)
-        {
-            _logger.LogError(ex, "Mode 2A worker failed while processing upload job {JobId}.", jobId);
-            await _quarantineCleanup.DeleteBestEffortAsync(
-                    quarantineUpload,
-                    scanningJob.Files,
-                    cancellationToken: CancellationToken.None)
-                .ConfigureAwait(false);
-            var failedJob = scanningJob with
-            {
-                Status = UploadJobStatus.Failed,
-                UpdatedAtUtc = _timeProvider.GetUtcNow(),
-                ErrorCode = ex is UploadRejectedException rejected ? rejected.Error.ToString() : "ProcessingFailed",
-                ErrorMessage = ex.Message,
-            };
-            var updated = await _jobStore.TryUpdateAsync(
-                jobId,
-                current => current.IsTerminal ? null : failedJob,
-                CancellationToken.None).ConfigureAwait(false);
-            if (updated is null)
-            {
-                return;
-            }
-
-            FileTransferTelemetry.RecordUploadCompleted(
-                "mode2a",
-                "failed",
-                Stopwatch.GetElapsedTime(startTs).TotalMilliseconds);
-            await UploadPipeline.ReportAsync(progress, new UploadProgress(UploadStage.Failed), CancellationToken.None)
-                .ConfigureAwait(false);
-            await _eventNotifier.NotifyBestEffortAsync(failedJob, UploadEventType.UploadFailed, CancellationToken.None)
-                .ConfigureAwait(false);
-        }
-        finally
-        {
-            _cancellationRegistry.Unregister(jobId, jobCts);
-        }
+                UploadEventType.UploadPromoted,
+                CancellationToken.None)
+            .ConfigureAwait(false);
     }
+
+    private async Task HandleCanceledJobAsync(
+        UploadJob scanningJob,
+        IUploadStorage quarantineUpload,
+        IUploadProgress? progress,
+        long startTs)
+    {
+        await _quarantineCleanup.DeleteBestEffortAsync(
+                quarantineUpload,
+                scanningJob.Files,
+                cancellationToken: CancellationToken.None)
+            .ConfigureAwait(false);
+        var canceledJob = scanningJob with
+        {
+            Status = UploadJobStatus.Canceled,
+            UpdatedAtUtc = _timeProvider.GetUtcNow(),
+            ErrorCode = "Canceled",
+            ErrorMessage = "Upload job was canceled.",
+        };
+        var updated = await _jobStore.TryUpdateAsync(
+            scanningJob.JobId,
+            current => current.IsTerminal ? null : canceledJob,
+            CancellationToken.None).ConfigureAwait(false);
+        if (updated is null)
+        {
+            return;
+        }
+
+        FileTransferTelemetry.RecordUploadCompleted(
+            Mode2ATag,
+            "canceled",
+            Stopwatch.GetElapsedTime(startTs).TotalMilliseconds);
+        await UploadPipeline.ReportAsync(progress, new UploadProgress(UploadStage.Canceled), CancellationToken.None)
+            .ConfigureAwait(false);
+        await _eventNotifier.NotifyBestEffortAsync(
+                canceledJob,
+                UploadEventType.UploadCanceled,
+                CancellationToken.None)
+            .ConfigureAwait(false);
+    }
+
+    private async Task HandleFailedJobAsync(
+        UploadJob scanningJob,
+        Exception ex,
+        IUploadStorage quarantineUpload,
+        IUploadProgress? progress,
+        long startTs)
+    {
+        _logger.LogError(ex, "Mode 2A worker failed while processing upload job {JobId}.", scanningJob.JobId);
+        await _quarantineCleanup.DeleteBestEffortAsync(
+                quarantineUpload,
+                scanningJob.Files,
+                cancellationToken: CancellationToken.None)
+            .ConfigureAwait(false);
+        var failedJob = scanningJob with
+        {
+            Status = UploadJobStatus.Failed,
+            UpdatedAtUtc = _timeProvider.GetUtcNow(),
+            ErrorCode = ex is UploadRejectedException rejected ? rejected.Error.ToString() : "ProcessingFailed",
+            ErrorMessage = ex.Message,
+        };
+        var updated = await _jobStore.TryUpdateAsync(
+            scanningJob.JobId,
+            current => current.IsTerminal ? null : failedJob,
+            CancellationToken.None).ConfigureAwait(false);
+        if (updated is null)
+        {
+            return;
+        }
+
+        FileTransferTelemetry.RecordUploadCompleted(
+            Mode2ATag,
+            "failed",
+            Stopwatch.GetElapsedTime(startTs).TotalMilliseconds);
+        await UploadPipeline.ReportAsync(progress, new UploadProgress(UploadStage.Failed), CancellationToken.None)
+            .ConfigureAwait(false);
+        await _eventNotifier.NotifyBestEffortAsync(failedJob, UploadEventType.UploadFailed, CancellationToken.None)
+            .ConfigureAwait(false);
+    }
+
+    private readonly record struct JobStorages(
+        IUploadStorage QuarantineUpload,
+        IDownloadStorage? QuarantineDownload,
+        IUploadStorage DestinationUpload);
 
     private static async Task<(ScanVerdict Verdict, string? ScannerDetail, IReadOnlyDictionary<string, ScanVerdict>?
             EngineVerdicts)>
@@ -395,7 +459,7 @@ public sealed class DefaultUploadJobProcessor(
         }
 
         FileTransferTelemetry.RecordUploadCompleted(
-            "mode2a",
+            Mode2ATag,
             terminalStatus.ToString().ToLowerInvariant(),
             Stopwatch.GetElapsedTime(startTs).TotalMilliseconds);
 

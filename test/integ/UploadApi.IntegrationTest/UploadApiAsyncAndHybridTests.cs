@@ -40,7 +40,8 @@ public sealed class UploadApiAsyncAndHybridTests : IDisposable
         using var uploadRes = await ownerClient.SendAsync(uploadReq, ct);
         uploadRes.StatusCode.Should().Be(HttpStatusCode.Accepted);
         uploadRes.Headers.Location.Should().NotBeNull();
-        uploadRes.Headers.CacheControl?.NoStore.Should().BeTrue();
+        uploadRes.Headers.CacheControl.Should().NotBeNull();
+        uploadRes.Headers.CacheControl!.NoStore.Should().BeTrue();
 
         var acceptedJson = await uploadRes.Content.ReadAsStringAsync(ct);
         using var acceptedDoc = JsonDocument.Parse(acceptedJson);

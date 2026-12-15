@@ -205,14 +205,17 @@ public sealed class StorageDownloadAdapter(IReadStorage storage) : IDownloadStor
             : (DownloadContentRange?)null;
 
         return new DownloadResult(
-            content: result.Content,
-            length: result.Length,
-            contentType: result.ContentType,
-            version: result.Version,
-            lastModified: result.LastModified,
-            contentRange: contentRange,
-            supportsRange: result.SupportsRange,
-            disposeAsync: result.DisposeAsync)
+            result.Content,
+            new DownloadResultOptions
+            {
+                Length = result.Length,
+                ContentType = result.ContentType,
+                Version = result.Version,
+                LastModified = result.LastModified,
+                ContentRange = contentRange,
+                SupportsRange = result.SupportsRange,
+                DisposeAsync = result.DisposeAsync,
+            })
         {
             TargetName = result.TargetName,
         };

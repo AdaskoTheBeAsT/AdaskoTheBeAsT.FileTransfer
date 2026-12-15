@@ -21,19 +21,18 @@ public sealed class AsyncUploadExecutorTests : IDisposable
         var events = new RecordingEventPublisher();
         var progress = new RecordingProgressNotifier();
         var eventNotifier = new DefaultUploadJobEventNotifier(events);
-        var dispatcher = new DelegateDispatcherSelector(
-            async (
-                job,
-                token) =>
-            {
-                // Simulate a Mode 2A worker or Mode 2B broker completing immediately upon dispatch.
-                var workerProgress = progress.ForUser(job.OwnerId, job.JobId);
-                await workerProgress.ReportAsync(new UploadProgress(UploadStage.Scanning, 1), token);
-                await eventNotifier.NotifyBestEffortAsync(job, UploadEventType.ScanCompleted, token);
-                await workerProgress.ReportAsync(new UploadProgress(UploadStage.Promoting, 1), token);
-                await workerProgress.ReportAsync(new UploadProgress(UploadStage.Completed), token);
-                await eventNotifier.NotifyBestEffortAsync(job, UploadEventType.UploadPromoted, token);
-            });
+        var dispatcher = new DelegateDispatcherSelector(async (
+            job,
+            token) =>
+        {
+            // Simulate a Mode 2A worker or Mode 2B broker completing immediately upon dispatch.
+            var workerProgress = progress.ForUser(job.OwnerId, job.JobId);
+            await workerProgress.ReportAsync(new UploadProgress(UploadStage.Scanning, 1), token);
+            await eventNotifier.NotifyBestEffortAsync(job, UploadEventType.ScanCompleted, token);
+            await workerProgress.ReportAsync(new UploadProgress(UploadStage.Promoting, 1), token);
+            await workerProgress.ReportAsync(new UploadProgress(UploadStage.Completed), token);
+            await eventNotifier.NotifyBestEffortAsync(job, UploadEventType.UploadPromoted, token);
+        });
 
         using var provider = BuildServiceProvider();
         var executor = new DefaultAsyncUploadExecutor(
@@ -41,8 +40,7 @@ public sealed class AsyncUploadExecutorTests : IDisposable
             jobStore,
             dispatcher,
             new TestCancellationRegistry(),
-            eventNotifier: eventNotifier,
-            progressNotifier: progress);
+            new DefaultUploadJobRuntimeServices(eventNotifier: eventNotifier, progressNotifier: progress));
 
         var jobId = Guid.NewGuid();
         var httpContext = CreateHttpContext(provider, "alice", jobId);
@@ -84,8 +82,9 @@ public sealed class AsyncUploadExecutorTests : IDisposable
             jobStore,
             selector,
             new TestCancellationRegistry(),
-            eventNotifier: new DefaultUploadJobEventNotifier(events),
-            progressNotifier: progress);
+            new DefaultUploadJobRuntimeServices(
+                eventNotifier: new DefaultUploadJobEventNotifier(events),
+                progressNotifier: progress));
 
         var jobId = Guid.NewGuid();
         var httpContext = CreateHttpContext(provider, "alice", jobId);
@@ -109,10 +108,9 @@ public sealed class AsyncUploadExecutorTests : IDisposable
         var jobStore = new InMemoryUploadJobStore();
         var events = new RecordingEventPublisher();
         var progress = new RecordingProgressNotifier();
-        var dispatcher = new DelegateDispatcherSelector(
-            (
-                _,
-                _) => throw new UploadRejectedException(UploadError.Busy, "Queue is full."));
+        var dispatcher = new DelegateDispatcherSelector((
+            _,
+            _) => throw new UploadRejectedException(UploadError.Busy, "Queue is full."));
 
         using var provider = BuildServiceProvider();
         var executor = new DefaultAsyncUploadExecutor(
@@ -120,8 +118,9 @@ public sealed class AsyncUploadExecutorTests : IDisposable
             jobStore,
             dispatcher,
             new TestCancellationRegistry(),
-            eventNotifier: new DefaultUploadJobEventNotifier(events),
-            progressNotifier: progress);
+            new DefaultUploadJobRuntimeServices(
+                eventNotifier: new DefaultUploadJobEventNotifier(events),
+                progressNotifier: progress));
 
         var jobId = Guid.NewGuid();
         var httpContext = CreateHttpContext(provider, "alice", jobId);
@@ -151,14 +150,13 @@ public sealed class AsyncUploadExecutorTests : IDisposable
         var events = new RecordingEventPublisher();
         var progress = new RecordingProgressNotifier();
         using var requestCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        var dispatcher = new DelegateDispatcherSelector(
-            async (
-                _,
-                token) =>
-            {
-                await requestCts.CancelAsync();
-                token.ThrowIfCancellationRequested();
-            });
+        var dispatcher = new DelegateDispatcherSelector(async (
+            _,
+            token) =>
+        {
+            await requestCts.CancelAsync();
+            token.ThrowIfCancellationRequested();
+        });
 
         using var provider = BuildServiceProvider();
         var executor = new DefaultAsyncUploadExecutor(
@@ -166,8 +164,9 @@ public sealed class AsyncUploadExecutorTests : IDisposable
             jobStore,
             dispatcher,
             new TestCancellationRegistry(),
-            eventNotifier: new DefaultUploadJobEventNotifier(events),
-            progressNotifier: progress);
+            new DefaultUploadJobRuntimeServices(
+                eventNotifier: new DefaultUploadJobEventNotifier(events),
+                progressNotifier: progress));
 
         var jobId = Guid.NewGuid();
         var httpContext = CreateHttpContext(provider, "alice", jobId);
@@ -189,7 +188,8 @@ public sealed class AsyncUploadExecutorTests : IDisposable
     }
 
     [Fact]
-    public async Task ProcessJobAsync_WhenJobAlreadyCanceledConcurrently_DoesNotEmitDuplicateOrConflictingTerminalEventAsync()
+    public async Task
+        ProcessJobAsync_WhenJobAlreadyCanceledConcurrently_DoesNotEmitDuplicateOrConflictingTerminalEventAsync()
     {
         var ct = TestContext.Current.CancellationToken;
         var jobStore = new InMemoryUploadJobStore();
@@ -238,8 +238,9 @@ public sealed class AsyncUploadExecutorTests : IDisposable
             jobStore,
             new DefaultUploadPromotionService(),
             cancellationRegistry,
-            eventNotifier: new DefaultUploadJobEventNotifier(events),
-            progressNotifier: progress);
+            new DefaultUploadJobRuntimeServices(
+                eventNotifier: new DefaultUploadJobEventNotifier(events),
+                progressNotifier: progress));
 
         await processor.ProcessJobAsync(jobId, ct);
 

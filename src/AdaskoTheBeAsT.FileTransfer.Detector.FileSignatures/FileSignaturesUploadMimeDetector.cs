@@ -295,6 +295,7 @@ public sealed class FileSignaturesUploadMimeDetector : IUploadMimeDetector
                 using var reader = XmlReader.Create(manifestStream, settings);
                 while (reader.Read())
                 {
+                    // Drain the manifest XML stream to enforce DTD prohibition, well-formedness, and character limits.
                 }
 
                 return true;

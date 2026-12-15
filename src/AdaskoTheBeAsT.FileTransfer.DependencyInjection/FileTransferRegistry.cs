@@ -223,25 +223,21 @@ public sealed class FileTransferRegistry : IFileTransferRegistry
 
         foreach (var (compositeName, refs) in _compositeUploadTargets)
         {
-            foreach (var referenced in refs)
+            var missing = refs.FirstOrDefault(referenced => !_targets.Contains(referenced));
+            if (missing is not null)
             {
-                if (!_targets.Contains(referenced))
-                {
-                    throw new InvalidOperationException(
-                        $"Composite upload target '{compositeName}' references upload target '{referenced}', but no upload target is registered with that name.");
-                }
+                throw new InvalidOperationException(
+                    $"Composite upload target '{compositeName}' references upload target '{missing}', but no upload target is registered with that name.");
             }
         }
 
         foreach (var (compositeName, refs) in _compositeDownloadTargets)
         {
-            foreach (var referenced in refs)
+            var missing = refs.FirstOrDefault(referenced => !_downloadTargets.Contains(referenced));
+            if (missing is not null)
             {
-                if (!_downloadTargets.Contains(referenced))
-                {
-                    throw new InvalidOperationException(
-                        $"Composite download target '{compositeName}' references download target '{referenced}', but no download target is registered with that name.");
-                }
+                throw new InvalidOperationException(
+                    $"Composite download target '{compositeName}' references download target '{missing}', but no download target is registered with that name.");
             }
         }
     }

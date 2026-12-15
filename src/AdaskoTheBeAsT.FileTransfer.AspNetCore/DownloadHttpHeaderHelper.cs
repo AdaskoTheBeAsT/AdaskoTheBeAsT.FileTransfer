@@ -90,20 +90,10 @@ internal static class DownloadHttpHeaderHelper
         EntityTagHeaderValue current)
     {
         var headers = request.GetTypedHeaders().IfNoneMatch;
-        if (headers is null || headers.Count == 0)
-        {
-            return false;
-        }
-
-        foreach (var candidate in headers)
-        {
-            if (candidate.Equals(EntityTagHeaderValue.Any) || candidate.Compare(current, useStrongComparison: false))
-            {
-                return true;
-            }
-        }
-
-        return false;
+        return headers is { Count: > 0 }
+               && headers.Any(candidate =>
+                   candidate.Equals(EntityTagHeaderValue.Any) ||
+                   candidate.Compare(current, useStrongComparison: false));
     }
 
     public static string SanitizeContentType(string? contentType)
@@ -114,7 +104,7 @@ internal static class DownloadHttpHeaderHelper
         }
 
         return MediaTypeHeaderValue.TryParse(contentType, out var parsed) && parsed.MediaType.HasValue
-            ? parsed.MediaType.Value!
+            ? parsed.MediaType.Value
             : "application/octet-stream";
     }
 

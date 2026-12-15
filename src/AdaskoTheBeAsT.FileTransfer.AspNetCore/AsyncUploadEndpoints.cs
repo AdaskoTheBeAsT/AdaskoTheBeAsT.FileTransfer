@@ -97,6 +97,7 @@ public static class AsyncUploadEndpoints
         ]);
         services.TryAddSingleton<IUploadJobDispatcherSelector, DefaultUploadJobDispatcherSelector>();
 
+        services.TryAddSingleton<IUploadJobRuntimeServices, DefaultUploadJobRuntimeServices>();
         services.TryAddSingleton<IUploadJobCancellationRegistry, UploadJobCancellationRegistry>();
         services.TryAddSingleton<IUploadJobProcessor, DefaultUploadJobProcessor>();
         services.TryAddSingleton<IAsyncUploadExecutor, DefaultAsyncUploadExecutor>();

@@ -12,6 +12,7 @@ namespace AdaskoTheBeAsT.FileTransfer.Scanner.FileScan;
 /// </summary>
 public sealed class FileScanUploadScanner : IStagedUploadScanner, IDetailedUploadScanner, IDisposable
 {
+    private const string ScannerName = "FileScan.Http";
     private readonly IFileScanScannerClient _client;
     private readonly ServiceProvider? _ownedServiceProvider;
     private readonly TimeSpan _timeout;
@@ -93,7 +94,7 @@ public sealed class FileScanUploadScanner : IStagedUploadScanner, IDetailedUploa
         {
             return new UploadScanResult(
                 TransferScanVerdict.Incomplete,
-                "FileScan.Http",
+                ScannerName,
                 0,
                 Duration: Stopwatch.GetElapsedTime(started),
                 ErrorMessage: "Payload length is out of allowed scanner bounds.");
@@ -117,7 +118,7 @@ public sealed class FileScanUploadScanner : IStagedUploadScanner, IDetailedUploa
         {
             var verdict = FileScanVerdictMapper.MapTransportException(error, cancellationToken);
             return FileScanVerdictMapper.CreateExceptionDetailedResult(
-                "FileScan.Http",
+                ScannerName,
                 verdict,
                 error,
                 Stopwatch.GetElapsedTime(started));
@@ -144,7 +145,7 @@ public sealed class FileScanUploadScanner : IStagedUploadScanner, IDetailedUploa
         {
             return new UploadScanResult(
                 TransferScanVerdict.Incomplete,
-                "FileScan.Http",
+                ScannerName,
                 0,
                 Duration: Stopwatch.GetElapsedTime(started),
                 ErrorMessage: "Payload length is out of allowed scanner bounds.");
@@ -208,7 +209,7 @@ public sealed class FileScanUploadScanner : IStagedUploadScanner, IDetailedUploa
         {
             return new UploadScanResult(
                 TransferScanVerdict.Incomplete,
-                "FileScan.Http",
+                ScannerName,
                 0,
                 Duration: Stopwatch.GetElapsedTime(started),
                 ErrorMessage: "Expected length is out of allowed scanner bounds.");
@@ -241,7 +242,7 @@ public sealed class FileScanUploadScanner : IStagedUploadScanner, IDetailedUploa
         {
             var verdict = FileScanVerdictMapper.MapTransportException(error, cancellationToken);
             return FileScanVerdictMapper.CreateExceptionDetailedResult(
-                "FileScan.Http",
+                ScannerName,
                 verdict,
                 error,
                 Stopwatch.GetElapsedTime(started));

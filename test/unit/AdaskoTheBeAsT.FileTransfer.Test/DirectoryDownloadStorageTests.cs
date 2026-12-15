@@ -129,11 +129,14 @@ public sealed class DirectoryDownloadStorageTests : IDisposable
         var disposeCalls = 0;
         var result = new DownloadResult(
             new MemoryStream([1, 2, 3]),
-            length: 3,
-            disposeAsync: () =>
+            new DownloadResultOptions
             {
-                Interlocked.Increment(ref disposeCalls);
-                return ValueTask.CompletedTask;
+                Length = 3,
+                DisposeAsync = () =>
+                {
+                    Interlocked.Increment(ref disposeCalls);
+                    return ValueTask.CompletedTask;
+                },
             });
 
         await result.DisposeAsync();

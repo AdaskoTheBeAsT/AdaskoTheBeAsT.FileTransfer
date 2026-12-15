@@ -51,7 +51,16 @@ public sealed partial class DapperUploadJobStoreOptions
         string value,
         string paramName)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(value, paramName);
+        if (value is null)
+        {
+            throw new ArgumentNullException(paramName);
+        }
+
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            throw new ArgumentException("SQL identifier cannot be empty or whitespace.", paramName);
+        }
+
         var trimmed = value.Trim();
         if (trimmed.Length > 64 || !SqlIdentifierRegex().IsMatch(trimmed))
         {

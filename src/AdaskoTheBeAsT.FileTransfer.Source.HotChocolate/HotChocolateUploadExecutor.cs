@@ -63,6 +63,7 @@ internal sealed class HotChocolateUploadExecutor(
     {
         var validatedFields = ValidateFields(configuredFields, workspace.Limits);
         var buffer = ArrayPool<byte>.Shared.Rent(CopyBufferSize);
+        var context = new ReceiveContext(workspace, fieldName, buffer, progress);
         long totalReceivedBytes = 0;
         var fileNumber = 0;
 
@@ -71,79 +72,9 @@ internal sealed class HotChocolateUploadExecutor(
             foreach (var file in files)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (file is null)
-                {
-                    throw new UploadRejectedException(UploadError.InvalidUpload, "Upload list contains a null file.");
-                }
-
-                long? declaredLength = null;
-                if (file.Length is < 0)
-                {
-                    throw new UploadRejectedException(
-                        UploadError.InvalidUpload,
-                        "Declared file length must be positive.");
-                }
-
-                if (file.Length is > 0 and var declared)
-                {
-                    if (declared > workspace.Limits.MaxFileBytes)
-                    {
-                        throw new UploadRejectedException(
-                            UploadError.TooLarge,
-                            "Declared file length exceeds the maximum allowed file size.");
-                    }
-
-                    declaredLength = declared;
-                }
-
-                var (_, writer) = workspace.CreateFile(new IncomingUpload(fieldName, file.Name ?? string.Empty));
                 fileNumber++;
-                long fileWritten = 0;
-
-                try
-                {
-                    await UploadPipeline.ReportAsync(
-                        progress,
-                        new UploadProgress(UploadStage.Receiving, fileNumber, 0, declaredLength),
-                        cancellationToken).ConfigureAwait(false);
-
-                    await using var source = file.OpenReadStream();
-                    while (true)
-                    {
-                        var read = await source.ReadAsync(buffer.AsMemory(0, CopyBufferSize), cancellationToken)
-                            .ConfigureAwait(false);
-                        if (read == 0)
-                        {
-                            break;
-                        }
-
-                        if (declaredLength is { } expected && fileWritten + read > expected)
-                        {
-                            throw new UploadRejectedException(
-                                UploadError.InvalidUpload,
-                                "Received more bytes than the declared file length.");
-                        }
-
-                        await writer.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
-                        fileWritten += read;
-                        totalReceivedBytes += read;
-                        await UploadPipeline.ReportAsync(
-                            progress,
-                            new UploadProgress(UploadStage.Receiving, fileNumber, fileWritten, declaredLength),
-                            cancellationToken).ConfigureAwait(false);
-                    }
-                }
-                finally
-                {
-                    await writer.DisposeAsync().ConfigureAwait(false);
-                }
-
-                if (declaredLength is { } expectedLength && fileWritten != expectedLength)
-                {
-                    throw new UploadRejectedException(
-                        UploadError.InvalidUpload,
-                        "Received byte count did not match the declared file length.");
-                }
+                totalReceivedBytes += await ReceiveSingleFileAsync(context, file, fileNumber, cancellationToken)
+                    .ConfigureAwait(false);
             }
 
             await UploadPipeline.ReportAsync(
@@ -157,6 +88,115 @@ internal sealed class HotChocolateUploadExecutor(
             ArrayPool<byte>.Shared.Return(buffer);
         }
     }
+
+    private static async Task<long> ReceiveSingleFileAsync(
+        ReceiveContext context,
+        IFile? file,
+        int fileNumber,
+        CancellationToken cancellationToken)
+    {
+        if (file is null)
+        {
+            throw new UploadRejectedException(UploadError.InvalidUpload, "Upload list contains a null file.");
+        }
+
+        var declaredLength = ResolveDeclaredLength(file.Length, context.Workspace.Limits.MaxFileBytes);
+        var (_, writer) = context.Workspace.CreateFile(
+            new IncomingUpload(context.FieldName, file.Name ?? string.Empty));
+        long fileWritten;
+
+        await using (writer.ConfigureAwait(false))
+        {
+            await UploadPipeline.ReportAsync(
+                context.Progress,
+                new UploadProgress(UploadStage.Receiving, fileNumber, 0, declaredLength),
+                cancellationToken).ConfigureAwait(false);
+
+            await using var source = file.OpenReadStream();
+            fileWritten = await CopyFileStreamAsync(
+                source,
+                writer,
+                context,
+                fileNumber,
+                declaredLength,
+                cancellationToken).ConfigureAwait(false);
+        }
+
+        if (declaredLength is { } expectedLength && fileWritten != expectedLength)
+        {
+            throw new UploadRejectedException(
+                UploadError.InvalidUpload,
+                "Received byte count did not match the declared file length.");
+        }
+
+        return fileWritten;
+    }
+
+    private static async Task<long> CopyFileStreamAsync(
+        Stream source,
+        Stream writer,
+        ReceiveContext context,
+        int fileNumber,
+        long? declaredLength,
+        CancellationToken cancellationToken)
+    {
+        long fileWritten = 0;
+        while (true)
+        {
+            var read = await source.ReadAsync(context.Buffer.AsMemory(0, CopyBufferSize), cancellationToken)
+                .ConfigureAwait(false);
+            if (read == 0)
+            {
+                return fileWritten;
+            }
+
+            if (declaredLength is { } expected && fileWritten + read > expected)
+            {
+                throw new UploadRejectedException(
+                    UploadError.InvalidUpload,
+                    "Received more bytes than the declared file length.");
+            }
+
+            await writer.WriteAsync(context.Buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
+            fileWritten += read;
+            await UploadPipeline.ReportAsync(
+                context.Progress,
+                new UploadProgress(UploadStage.Receiving, fileNumber, fileWritten, declaredLength),
+                cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private static long? ResolveDeclaredLength(
+        long? fileLength,
+        long maxFileBytes)
+    {
+        if (fileLength is < 0)
+        {
+            throw new UploadRejectedException(
+                UploadError.InvalidUpload,
+                "Declared file length must be positive.");
+        }
+
+        if (fileLength is > 0 and var declared)
+        {
+            if (declared > maxFileBytes)
+            {
+                throw new UploadRejectedException(
+                    UploadError.TooLarge,
+                    "Declared file length exceeds the maximum allowed file size.");
+            }
+
+            return declared;
+        }
+
+        return null;
+    }
+
+    private sealed record ReceiveContext(
+        UploadWorkspace Workspace,
+        string FieldName,
+        byte[] Buffer,
+        IUploadProgress? Progress);
 
     private static IReadOnlyList<UploadField> ValidateFields(
         IReadOnlyList<UploadField>? configuredFields,

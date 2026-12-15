@@ -38,12 +38,11 @@ public sealed class FileScanVerdictProcessor(
     IUploadJobStore jobStore,
     IUploadPromotionService promotionService,
     IVerdictEvaluator? verdictEvaluator = null,
-    IQuarantineCleanupService? quarantineCleanup = null,
-    IUploadJobEventNotifier? eventNotifier = null,
-    IUploadProgressNotifier? progressNotifier = null,
-    TimeProvider? timeProvider = null,
+    IUploadJobRuntimeServices? runtimeServices = null,
     ILogger<FileScanVerdictProcessor>? logger = null) : IFileScanVerdictProcessor
 {
+    private const string Mode2BTag = "mode2b";
+
     private readonly IUploadExecutionScopeFactory _scopeFactory =
         scopeFactory ?? throw new ArgumentNullException(nameof(scopeFactory));
 
@@ -55,12 +54,16 @@ public sealed class FileScanVerdictProcessor(
     private readonly IVerdictEvaluator _verdictEvaluator = verdictEvaluator ?? DefaultVerdictEvaluator.Instance;
 
     private readonly IQuarantineCleanupService _quarantineCleanup =
-        quarantineCleanup ?? DefaultQuarantineCleanupService.Instance;
+        (runtimeServices ?? DefaultUploadJobRuntimeServices.Default).QuarantineCleanup;
 
     private readonly IUploadJobEventNotifier _eventNotifier =
-        eventNotifier ?? new DefaultUploadJobEventNotifier();
+        (runtimeServices ?? DefaultUploadJobRuntimeServices.Default).EventNotifier;
 
-    private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
+    private readonly IUploadProgressNotifier? _progressNotifier =
+        (runtimeServices ?? DefaultUploadJobRuntimeServices.Default).ProgressNotifier;
+
+    private readonly TimeProvider _timeProvider =
+        (runtimeServices ?? DefaultUploadJobRuntimeServices.Default).TimeProvider;
 
     private readonly ILogger<FileScanVerdictProcessor>
         _logger = logger ?? NullLogger<FileScanVerdictProcessor>.Instance;
@@ -90,153 +93,30 @@ public sealed class FileScanVerdictProcessor(
         var startTs = Stopwatch.GetTimestamp();
         using var activity = FileTransferTelemetry.StartUploadActivity(
             "FileTransfer.AsyncScan.ProcessVerdict",
-            "mode2b");
+            Mode2BTag);
         activity?.SetTag("filetransfer.job_id", jobId.ToString("D"));
         activity?.SetTag("filescan.verdict", result.Verdict.ToString());
 
-        var objectFound = false;
-        var wonPromotion = false;
-        UploadJob? transitionedTerminal = null;
-
+        var state = new VerdictTransitionState();
         var updatedJob = await _jobStore.TryUpdateAsync(
             jobId,
-            current =>
-            {
-                objectFound = false;
-                wonPromotion = false;
-                transitionedTerminal = null;
-
-                if (current.IsTerminal || current.Status == UploadJobStatus.Promoting)
-                {
-                    return null;
-                }
-
-                var fileIndex = FindFileIndex(current.Files, result.ObjectKey);
-                if (fileIndex < 0)
-                {
-                    return null;
-                }
-
-                objectFound = true;
-                var targetFile = current.Files[fileIndex];
-                var evaluation = _verdictEvaluator.Evaluate(current, targetFile, result);
-
-                var nextFiles = new UploadJobFile[current.Files.Count];
-                for (var i = 0; i < current.Files.Count; i++)
-                {
-                    nextFiles[i] = i == fileIndex
-                        ? targetFile with
-                        {
-                            Verdict = evaluation.EffectiveVerdict,
-                            ScannerDetail = evaluation.Detail ?? targetFile.ScannerDetail,
-                            EngineVerdicts = evaluation.MergedEngines,
-                        }
-                        : current.Files[i];
-                }
-
-                var now = _timeProvider.GetUtcNow();
-
-                // Immediate fail-closed rejection/failure on any non-clean verdict.
-                if (evaluation.EffectiveVerdict is FileTransferScanVerdict.Infected
-                    or FileTransferScanVerdict.Incomplete
-                    or FileTransferScanVerdict.Unavailable)
-                {
-                    var isRejected = evaluation.EffectiveVerdict.Value is FileTransferScanVerdict.Infected
-                        or FileTransferScanVerdict.Incomplete;
-                    var terminal = current with
-                    {
-                        Status = isRejected ? UploadJobStatus.Rejected : UploadJobStatus.Failed,
-                        Files = nextFiles,
-                        UpdatedAtUtc = now,
-                        ErrorCode = _verdictEvaluator.MapErrorCode(evaluation.EffectiveVerdict.Value),
-                        ErrorMessage = evaluation.Detail ??
-                                       _verdictEvaluator.MapErrorMessage(evaluation.EffectiveVerdict.Value),
-                    };
-                    transitionedTerminal = terminal;
-                    return terminal;
-                }
-
-                // Check if every file in the batch has reached Clean across ExpectedEngineCount engines.
-                var allClean = true;
-                for (var i = 0; i < nextFiles.Length; i++)
-                {
-                    if (nextFiles[i].Verdict != FileTransferScanVerdict.Clean)
-                    {
-                        allClean = false;
-                        break;
-                    }
-                }
-
-                if (allClean)
-                {
-                    wonPromotion = true;
-                    return current with
-                    {
-                        Status = UploadJobStatus.Promoting,
-                        Files = nextFiles,
-                        UpdatedAtUtc = now,
-                    };
-                }
-
-                return current with
-                {
-                    Status = UploadJobStatus.Scanning,
-                    Files = nextFiles,
-                    UpdatedAtUtc = now,
-                };
-            },
+            current => ApplyVerdictTransition(current, result, state),
             cancellationToken).ConfigureAwait(false);
 
         if (updatedJob is null)
         {
-            var latest = await _jobStore.GetAsync(jobId, cancellationToken).ConfigureAwait(false);
-            if (latest is null)
-            {
-                return VerdictProcessingOutcome.IgnoredUnknownJob;
-            }
-
-            if (latest.IsTerminal || latest.Status == UploadJobStatus.Promoting)
-            {
-                return VerdictProcessingOutcome.IgnoredAlreadyTerminal;
-            }
-
-            return objectFound
-                ? VerdictProcessingOutcome.IgnoredAlreadyTerminal
-                : VerdictProcessingOutcome.IgnoredUnknownObject;
+            return await ResolveIgnoredOutcomeAsync(jobId, state.ObjectFound, cancellationToken).ConfigureAwait(false);
         }
 
-        var progress = progressNotifier?.ForUser(updatedJob.OwnerId, updatedJob.JobId);
+        var progress = _progressNotifier?.ForUser(updatedJob.OwnerId, updatedJob.JobId);
 
-        if (transitionedTerminal is not null)
+        if (state.TransitionedTerminal is not null)
         {
-            using var scope = _scopeFactory.CreateScope();
-            if (scope.GetUploadStorageOrDefault(transitionedTerminal.QuarantineTargetName) is { } quarantineUpload)
-            {
-                await _quarantineCleanup.DeleteBestEffortAsync(
-                    quarantineUpload,
-                    transitionedTerminal.Files,
-                    cancellationToken: CancellationToken.None).ConfigureAwait(false);
-            }
-
-            var isRejected = transitionedTerminal.Status == UploadJobStatus.Rejected;
-            FileTransferTelemetry.RecordUploadCompleted(
-                "mode2b",
-                transitionedTerminal.Status.ToString().ToLowerInvariant(),
-                Stopwatch.GetElapsedTime(startTs).TotalMilliseconds);
-
-            await UploadPipeline.ReportAsync(
-                progress,
-                new UploadProgress(isRejected ? UploadStage.Rejected : UploadStage.Failed),
-                CancellationToken.None).ConfigureAwait(false);
-            await _eventNotifier.NotifyBestEffortAsync(
-                transitionedTerminal,
-                isRejected ? UploadEventType.UploadRejected : UploadEventType.UploadFailed,
-                CancellationToken.None).ConfigureAwait(false);
-
-            return isRejected ? VerdictProcessingOutcome.Rejected : VerdictProcessingOutcome.Failed;
+            return await FinalizeTerminalVerdictAsync(state.TransitionedTerminal, progress, startTs)
+                .ConfigureAwait(false);
         }
 
-        if (!wonPromotion)
+        if (!state.WonPromotion)
         {
             await UploadPipeline.ReportAsync(
                 progress,
@@ -250,6 +130,159 @@ public sealed class FileScanVerdictProcessor(
             .ConfigureAwait(false);
         return await PromoteBatchAndFinalizeAsync(updatedJob, progress, startTs, cancellationToken)
             .ConfigureAwait(false);
+    }
+
+    private UploadJob? ApplyVerdictTransition(
+        UploadJob current,
+        ScanJobResult result,
+        VerdictTransitionState state)
+    {
+        state.Reset();
+
+        if (current.IsTerminal || current.Status == UploadJobStatus.Promoting)
+        {
+            return null;
+        }
+
+        var fileIndex = FindFileIndex(current.Files, result.ObjectKey);
+        if (fileIndex < 0)
+        {
+            return null;
+        }
+
+        state.ObjectFound = true;
+        var targetFile = current.Files[fileIndex];
+        var evaluation = _verdictEvaluator.Evaluate(current, targetFile, result);
+        var nextFiles = ReplaceEvaluatedFile(current.Files, fileIndex, targetFile, evaluation);
+        var now = _timeProvider.GetUtcNow();
+
+        // Immediate fail-closed rejection/failure on any non-clean verdict.
+        if (evaluation.EffectiveVerdict is FileTransferScanVerdict.Infected
+            or FileTransferScanVerdict.Incomplete
+            or FileTransferScanVerdict.Unavailable)
+        {
+            var isRejected = evaluation.EffectiveVerdict.Value is FileTransferScanVerdict.Infected
+                or FileTransferScanVerdict.Incomplete;
+            var terminal = current with
+            {
+                Status = isRejected ? UploadJobStatus.Rejected : UploadJobStatus.Failed,
+                Files = nextFiles,
+                UpdatedAtUtc = now,
+                ErrorCode = _verdictEvaluator.MapErrorCode(evaluation.EffectiveVerdict.Value),
+                ErrorMessage = evaluation.Detail ??
+                               _verdictEvaluator.MapErrorMessage(evaluation.EffectiveVerdict.Value),
+            };
+            state.TransitionedTerminal = terminal;
+            return terminal;
+        }
+
+        // Check if every file in the batch has reached Clean across ExpectedEngineCount engines.
+        if (Array.TrueForAll(nextFiles, static file => file.Verdict == FileTransferScanVerdict.Clean))
+        {
+            state.WonPromotion = true;
+            return current with
+            {
+                Status = UploadJobStatus.Promoting,
+                Files = nextFiles,
+                UpdatedAtUtc = now,
+            };
+        }
+
+        return current with
+        {
+            Status = UploadJobStatus.Scanning,
+            Files = nextFiles,
+            UpdatedAtUtc = now,
+        };
+    }
+
+    private static UploadJobFile[] ReplaceEvaluatedFile(
+        IReadOnlyList<UploadJobFile> files,
+        int fileIndex,
+        UploadJobFile targetFile,
+        FileVerdictEvaluation evaluation)
+    {
+        var nextFiles = new UploadJobFile[files.Count];
+        for (var i = 0; i < files.Count; i++)
+        {
+            nextFiles[i] = i == fileIndex
+                ? targetFile with
+                {
+                    Verdict = evaluation.EffectiveVerdict,
+                    ScannerDetail = evaluation.Detail ?? targetFile.ScannerDetail,
+                    EngineVerdicts = evaluation.MergedEngines,
+                }
+                : files[i];
+        }
+
+        return nextFiles;
+    }
+
+    private async Task<VerdictProcessingOutcome> ResolveIgnoredOutcomeAsync(
+        Guid jobId,
+        bool objectFound,
+        CancellationToken cancellationToken)
+    {
+        var latest = await _jobStore.GetAsync(jobId, cancellationToken).ConfigureAwait(false);
+        if (latest is null)
+        {
+            return VerdictProcessingOutcome.IgnoredUnknownJob;
+        }
+
+        if (latest.IsTerminal || latest.Status == UploadJobStatus.Promoting)
+        {
+            return VerdictProcessingOutcome.IgnoredAlreadyTerminal;
+        }
+
+        return objectFound
+            ? VerdictProcessingOutcome.IgnoredAlreadyTerminal
+            : VerdictProcessingOutcome.IgnoredUnknownObject;
+    }
+
+    private async Task<VerdictProcessingOutcome> FinalizeTerminalVerdictAsync(
+        UploadJob transitionedTerminal,
+        IUploadProgress? progress,
+        long startTs)
+    {
+        using var scope = _scopeFactory.CreateScope();
+        if (scope.GetUploadStorageOrDefault(transitionedTerminal.QuarantineTargetName) is { } quarantineUpload)
+        {
+            await _quarantineCleanup.DeleteBestEffortAsync(
+                quarantineUpload,
+                transitionedTerminal.Files,
+                cancellationToken: CancellationToken.None).ConfigureAwait(false);
+        }
+
+        var isRejected = transitionedTerminal.Status == UploadJobStatus.Rejected;
+        FileTransferTelemetry.RecordUploadCompleted(
+            Mode2BTag,
+            transitionedTerminal.Status.ToString().ToLowerInvariant(),
+            Stopwatch.GetElapsedTime(startTs).TotalMilliseconds);
+
+        await UploadPipeline.ReportAsync(
+            progress,
+            new UploadProgress(isRejected ? UploadStage.Rejected : UploadStage.Failed),
+            CancellationToken.None).ConfigureAwait(false);
+        await _eventNotifier.NotifyBestEffortAsync(
+            transitionedTerminal,
+            isRejected ? UploadEventType.UploadRejected : UploadEventType.UploadFailed,
+            CancellationToken.None).ConfigureAwait(false);
+
+        return isRejected ? VerdictProcessingOutcome.Rejected : VerdictProcessingOutcome.Failed;
+    }
+
+    private sealed class VerdictTransitionState
+    {
+        public bool ObjectFound { get; set; }
+        public bool WonPromotion { get; set; }
+        public UploadJob? TransitionedTerminal { get; set; }
+
+        public void Reset()
+        {
+            ObjectFound = false;
+            WonPromotion = false;
+            TransitionedTerminal = null;
+        }
     }
 
     private async Task<VerdictProcessingOutcome> PromoteBatchAndFinalizeAsync(
@@ -291,7 +324,7 @@ public sealed class FileScanVerdictProcessor(
 
             var totalBytes = promotedFiles.Sum(f => f.File.Length);
             FileTransferTelemetry.RecordUploadCompleted(
-                "mode2b",
+                Mode2BTag,
                 "completed",
                 Stopwatch.GetElapsedTime(startTs).TotalMilliseconds,
                 totalBytes);
@@ -333,7 +366,7 @@ public sealed class FileScanVerdictProcessor(
             }
 
             FileTransferTelemetry.RecordUploadCompleted(
-                "mode2b",
+                Mode2BTag,
                 "failed",
                 Stopwatch.GetElapsedTime(startTs).TotalMilliseconds);
             await UploadPipeline.ReportAsync(progress, new UploadProgress(UploadStage.Failed), CancellationToken.None)

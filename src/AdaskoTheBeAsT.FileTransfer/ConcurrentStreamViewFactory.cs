@@ -105,13 +105,16 @@ internal sealed class ConcurrentStreamViews : IDisposable
             {
                 _source.Position = _origin;
             }
-            catch (ObjectDisposedException) { }
+            catch (ObjectDisposedException)
+            {
+                // Source stream was already disposed before view cleanup; restoring position is unnecessary.
+            }
         }
     }
 
     private sealed class RandomAccessReadOnlyStream(
         SafeFileHandle handle,
-        long origin,
+        long startOffset,
         long length) : Stream
     {
         private long _position;
@@ -163,7 +166,7 @@ internal sealed class ConcurrentStreamViews : IDisposable
             }
 
             var toRead = (int)Math.Min(buffer.Length, length - _position);
-            var read = RandomAccess.Read(handle, buffer[..toRead], checked(origin + _position));
+            var read = RandomAccess.Read(handle, buffer[..toRead], checked(startOffset + _position));
             _position += read;
             return read;
         }
@@ -193,7 +196,7 @@ internal sealed class ConcurrentStreamViews : IDisposable
             var read = await RandomAccess.ReadAsync(
                 handle,
                 buffer[..toRead],
-                checked(origin + _position),
+                checked(startOffset + _position),
                 cancellationToken).ConfigureAwait(false);
             _position += read;
             return read;
@@ -201,15 +204,15 @@ internal sealed class ConcurrentStreamViews : IDisposable
 
         public override long Seek(
             long offset,
-            SeekOrigin seekOrigin)
+            SeekOrigin origin)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            var target = seekOrigin switch
+            var target = origin switch
             {
                 SeekOrigin.Begin => offset,
                 SeekOrigin.Current => checked(_position + offset),
                 SeekOrigin.End => checked(length + offset),
-                _ => throw new ArgumentOutOfRangeException(nameof(seekOrigin)),
+                _ => throw new ArgumentOutOfRangeException(nameof(origin)),
             };
 
             if (target < 0)
@@ -239,7 +242,7 @@ internal sealed class ConcurrentStreamViews : IDisposable
     private sealed class SynchronizedSeekableReadOnlyStream(
         Stream inner,
         SemaphoreSlim gate,
-        long origin,
+        long startOffset,
         long length) : Stream
     {
         private long _position;
@@ -294,7 +297,7 @@ internal sealed class ConcurrentStreamViews : IDisposable
             gate.Wait();
             try
             {
-                inner.Position = checked(origin + _position);
+                inner.Position = checked(startOffset + _position);
                 var read = inner.Read(buffer[..toRead]);
                 _position += read;
                 return read;
@@ -330,7 +333,7 @@ internal sealed class ConcurrentStreamViews : IDisposable
             await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
             try
             {
-                inner.Position = checked(origin + _position);
+                inner.Position = checked(startOffset + _position);
                 var read = await inner.ReadAsync(buffer[..toRead], cancellationToken).ConfigureAwait(false);
                 _position += read;
                 return read;
@@ -343,15 +346,15 @@ internal sealed class ConcurrentStreamViews : IDisposable
 
         public override long Seek(
             long offset,
-            SeekOrigin seekOrigin)
+            SeekOrigin origin)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
-            var target = seekOrigin switch
+            var target = origin switch
             {
                 SeekOrigin.Begin => offset,
                 SeekOrigin.Current => checked(_position + offset),
                 SeekOrigin.End => checked(length + offset),
-                _ => throw new ArgumentOutOfRangeException(nameof(seekOrigin)),
+                _ => throw new ArgumentOutOfRangeException(nameof(origin)),
             };
 
             if (target < 0)

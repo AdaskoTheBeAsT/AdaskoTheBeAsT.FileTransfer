@@ -23,6 +23,10 @@ public static class TusProtocol
     public const string StorageIdHeader = "X-Upload-Storage-Id";
     public const string MimeTypeHeader = "X-Upload-Mime-Type";
 
+    private static readonly UTF8Encoding StrictUtf8 = new(
+        encoderShouldEmitUTF8Identifier: false,
+        throwOnInvalidBytes: true);
+
     internal static bool TryParseMetadata(
         string? headerValue,
         int maxFields,
@@ -41,92 +45,14 @@ public static class TusProtocol
 
         var seenKeys = new HashSet<string>(StringComparer.Ordinal);
         var extraFields = new List<UploadField>();
-        var pairs = headerValue.Split(',');
-        foreach (var rawPair in pairs)
+        foreach (var rawPair in headerValue.Split(','))
         {
-            var trimmed = rawPair.Trim();
-            if (trimmed.Length == 0)
+            if (!TryParseMetadataPair(rawPair, maxFieldBytes, out var key, out var value)
+                || !seenKeys.Add(key)
+                || !TryApplyMetadataEntry(key, value, maxFields, ref fileName, ref fieldName, extraFields))
             {
                 fields = [];
                 return false;
-            }
-
-            var spaceIndex = trimmed.IndexOf(' ', StringComparison.Ordinal);
-            string key;
-            string value;
-            if (spaceIndex < 0)
-            {
-                key = trimmed;
-                value = string.Empty;
-            }
-            else
-            {
-                key = trimmed[..spaceIndex];
-                var base64 = trimmed[(spaceIndex + 1)..].Trim();
-                if (base64.Length == 0 || base64.IndexOf(' ', StringComparison.Ordinal) >= 0)
-                {
-                    fields = [];
-                    return false;
-                }
-
-                byte[] decoded;
-                try
-                {
-                    decoded = Convert.FromBase64String(base64);
-                }
-                catch (FormatException)
-                {
-                    fields = [];
-                    return false;
-                }
-
-                if (decoded.Length > maxFieldBytes)
-                {
-                    fields = [];
-                    return false;
-                }
-
-                try
-                {
-                    value = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true)
-                        .GetString(decoded);
-                }
-                catch (DecoderFallbackException)
-                {
-                    fields = [];
-                    return false;
-                }
-            }
-
-            if (!IsValidMetadataKey(key) || !seenKeys.Add(key))
-            {
-                fields = [];
-                return false;
-            }
-
-            if (key.Equals("filename", StringComparison.OrdinalIgnoreCase))
-            {
-                if (value.Length > 0)
-                {
-                    fileName = value;
-                }
-            }
-            else if (key.Equals("fieldName", StringComparison.OrdinalIgnoreCase))
-            {
-                if (value.Length > 0)
-                {
-                    fieldName = value;
-                }
-            }
-            else
-            {
-                if (extraFields.Count >= maxFields)
-                {
-                    fields = [];
-                    return false;
-                }
-
-                extraFields.Add(new UploadField(key, value));
             }
         }
 
@@ -175,21 +101,107 @@ public static class TusProtocol
         return true;
     }
 
-    private static bool IsValidMetadataKey(string key)
+    private static bool TryParseMetadataPair(
+        string rawPair,
+        int maxFieldBytes,
+        out string key,
+        out string value)
     {
-        if (key.Length == 0 || key.Length > 128)
+        key = string.Empty;
+        value = string.Empty;
+        var trimmed = rawPair.Trim();
+        if (trimmed.Length == 0)
         {
             return false;
         }
 
-        foreach (var ch in key)
+        var spaceIndex = trimmed.IndexOf(' ', StringComparison.Ordinal);
+        if (spaceIndex < 0)
         {
-            if (ch <= 0x20 || ch >= 0x7F || ch == ',')
-            {
-                return false;
-            }
+            key = trimmed;
+            return IsValidMetadataKey(key);
         }
 
+        key = trimmed[..spaceIndex];
+        var base64 = trimmed[(spaceIndex + 1)..].Trim();
+        return IsValidMetadataKey(key) && TryDecodeMetadataValue(base64, maxFieldBytes, out value);
+    }
+
+    private static bool TryDecodeMetadataValue(
+        string base64,
+        int maxFieldBytes,
+        out string value)
+    {
+        value = string.Empty;
+        if (base64.Length == 0 || base64.Contains(' ', StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        byte[] decoded;
+        try
+        {
+            decoded = Convert.FromBase64String(base64);
+        }
+        catch (FormatException)
+        {
+            return false;
+        }
+
+        if (decoded.Length > maxFieldBytes)
+        {
+            return false;
+        }
+
+        try
+        {
+            value = StrictUtf8.GetString(decoded);
+            return true;
+        }
+        catch (DecoderFallbackException)
+        {
+            return false;
+        }
+    }
+
+    private static bool TryApplyMetadataEntry(
+        string key,
+        string value,
+        int maxFields,
+        ref string fileName,
+        ref string fieldName,
+        List<UploadField> extraFields)
+    {
+        if (key.Equals("filename", StringComparison.OrdinalIgnoreCase))
+        {
+            if (value.Length > 0)
+            {
+                fileName = value;
+            }
+
+            return true;
+        }
+
+        if (key.Equals("fieldName", StringComparison.OrdinalIgnoreCase))
+        {
+            if (value.Length > 0)
+            {
+                fieldName = value;
+            }
+
+            return true;
+        }
+
+        if (extraFields.Count >= maxFields)
+        {
+            return false;
+        }
+
+        extraFields.Add(new UploadField(key, value));
         return true;
     }
+
+    private static bool IsValidMetadataKey(string key) =>
+        key.Length is > 0 and <= 128
+        && key.All(static ch => ch > 0x20 && ch < 0x7F && ch != ',');
 }

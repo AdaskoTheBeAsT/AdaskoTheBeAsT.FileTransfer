@@ -411,20 +411,55 @@ internal sealed class UploadJobCancellationRegistry : IUploadJobCancellationRegi
     }
 }
 
+/// <summary>
+/// Aggregates cross-cutting optional runtime collaborators (quarantine cleanup, domain event notification,
+/// user progress reporting, and clock) shared by async upload executors and processors.
+/// </summary>
+public interface IUploadJobRuntimeServices
+{
+    IQuarantineCleanupService QuarantineCleanup { get; }
+
+    IUploadJobEventNotifier EventNotifier { get; }
+
+    IUploadProgressNotifier? ProgressNotifier { get; }
+
+    TimeProvider TimeProvider { get; }
+}
+
+/// <summary>Default DI-friendly <see cref="IUploadJobRuntimeServices"/> implementation.</summary>
+public sealed class DefaultUploadJobRuntimeServices(
+    IQuarantineCleanupService? quarantineCleanup = null,
+    IUploadJobEventNotifier? eventNotifier = null,
+    IUploadProgressNotifier? progressNotifier = null,
+    TimeProvider? timeProvider = null) : IUploadJobRuntimeServices
+{
+    public static DefaultUploadJobRuntimeServices Default { get; } = new();
+
+    public IQuarantineCleanupService QuarantineCleanup { get; } =
+        quarantineCleanup ?? DefaultQuarantineCleanupService.Instance;
+
+    public IUploadJobEventNotifier EventNotifier { get; } =
+        eventNotifier ?? new DefaultUploadJobEventNotifier();
+
+    public IUploadProgressNotifier? ProgressNotifier { get; } = progressNotifier;
+
+    public TimeProvider TimeProvider { get; } = timeProvider ?? TimeProvider.System;
+}
+
 internal sealed class NullUploadProgress : IUploadFileProgress, IUploadStorageProgress
 {
     public static NullUploadProgress Instance { get; } = new();
 
     public ValueTask ReportAsync(
-        UploadProgress update,
+        UploadProgress progress,
         CancellationToken cancellationToken) => ValueTask.CompletedTask;
 
     public ValueTask ReportFileAsync(
-        UploadFileProgress update,
+        UploadFileProgress progress,
         CancellationToken cancellationToken) => ValueTask.CompletedTask;
 
     public ValueTask ReportStorageTargetAsync(
-        UploadStorageTargetProgress update,
+        UploadStorageTargetProgress progress,
         CancellationToken cancellationToken) => ValueTask.CompletedTask;
 }
 

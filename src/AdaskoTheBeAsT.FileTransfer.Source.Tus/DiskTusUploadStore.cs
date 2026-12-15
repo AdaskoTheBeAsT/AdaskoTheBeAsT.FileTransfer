@@ -94,6 +94,7 @@ public sealed class DiskTusUploadStore : ITusUploadStore
                              4096,
                              useAsync: true))
             {
+                // Reserve the empty .part staging file atomically before writing session metadata.
             }
 
             await WriteMetadataAsync(session, cancellationToken).ConfigureAwait(false);
@@ -140,160 +141,45 @@ public sealed class DiskTusUploadStore : ITusUploadStore
     }
 
     public async Task<TusAppendResult> AppendAsync(
-        string id,
-        string ownerId,
-        long expectedOffset,
-        Stream content,
-        long? contentLength,
-        TusChecksum? checksum,
-        IProgress<long>? progress,
+        TusAppendRequest request,
         CancellationToken cancellationToken)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(ownerId);
-        ArgumentNullException.ThrowIfNull(content);
-        if (!IsValidId(id) || expectedOffset < 0)
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentException.ThrowIfNullOrWhiteSpace(request.OwnerId);
+        ArgumentNullException.ThrowIfNull(request.Content);
+        if (!IsValidId(request.Id) || request.ExpectedOffset < 0)
         {
             return new TusAppendResult(TusAppendStatus.NotFound);
         }
 
         EnsureInitialized();
-        SessionSlot? slot;
-        lock (_gate)
-        {
-            _slots.TryGetValue(id, out slot);
-        }
-
+        var slot = TryGetSlot(request.Id);
         if (slot is null)
         {
             return new TusAppendResult(TusAppendStatus.NotFound);
         }
 
-        if (!slot.Lock.Wait(0))
+        if (!await slot.Lock.WaitAsync(0, cancellationToken).ConfigureAwait(false))
         {
             return new TusAppendResult(TusAppendStatus.OffsetConflict, slot.Session.UploadOffset, slot.Session);
         }
 
         try
         {
+            if (ValidateAppendPreconditions(slot, request) is { } preconditionFailure)
+            {
+                return preconditionFailure;
+            }
+
             var session = slot.Session;
-            if (IsExpired(session))
+            var remaining = session.UploadLength - request.ExpectedOffset;
+            if (remaining == 0 && (request.ContentLength is null or 0))
             {
-                RemoveSlot(id, slot);
-                TryDeleteFiles(id);
-                return new TusAppendResult(TusAppendStatus.NotFound);
+                return await AppendEmptyChunkAsync(session, request, cancellationToken).ConfigureAwait(false);
             }
 
-            if (!string.Equals(session.OwnerId, ownerId, StringComparison.Ordinal))
-            {
-                return new TusAppendResult(TusAppendStatus.Forbidden);
-            }
-
-            if (session.UploadOffset != expectedOffset)
-            {
-                return new TusAppendResult(TusAppendStatus.OffsetConflict, session.UploadOffset, session);
-            }
-
-            var remaining = session.UploadLength - expectedOffset;
-            if (contentLength is > 0 && contentLength.Value > remaining)
-            {
-                throw new UploadRejectedException(UploadError.TooLarge, "Chunk exceeds the declared Upload-Length.");
-            }
-
-            if (remaining == 0 && (contentLength is null or 0))
-            {
-                var probe = new byte[1];
-                var extra = await content.ReadAsync(probe, cancellationToken).ConfigureAwait(false);
-                if (extra > 0)
-                {
-                    throw new UploadRejectedException(
-                        UploadError.TooLarge,
-                        "Chunk exceeds the declared Upload-Length.");
-                }
-
-                if (checksum is not null)
-                {
-                    var emptyHash = SHA256.HashData(ReadOnlySpan<byte>.Empty);
-                    if (!CryptographicOperations.FixedTimeEquals(emptyHash, checksum.ExpectedDigest))
-                    {
-                        return new TusAppendResult(TusAppendStatus.ChecksumMismatch, expectedOffset, session);
-                    }
-                }
-
-                return new TusAppendResult(TusAppendStatus.Appended, expectedOffset, session);
-            }
-
-            using var hasher = checksum is not null ? IncrementalHash.CreateHash(HashAlgorithmName.SHA256) : null;
-            var buffer = new byte[CopyBufferSize];
-            long appended = 0;
-
-            var partPath = PartPath(id);
-            await using var file = new FileStream(
-                partPath,
-                FileMode.Open,
-                FileAccess.ReadWrite,
-                FileShare.None,
-                CopyBufferSize,
-                FileOptions.Asynchronous);
-            file.Seek(expectedOffset, SeekOrigin.Begin);
-
-            try
-            {
-                while (true)
-                {
-                    var read = await content.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
-                    if (read == 0)
-                    {
-                        break;
-                    }
-
-                    if (appended + read > remaining)
-                    {
-                        file.SetLength(expectedOffset);
-                        await file.FlushAsync(CancellationToken.None).ConfigureAwait(false);
-                        throw new UploadRejectedException(
-                            UploadError.TooLarge,
-                            "Chunk exceeds the declared Upload-Length.");
-                    }
-
-                    await file.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
-                    hasher?.AppendData(buffer, 0, read);
-                    appended += read;
-                    progress?.Report(expectedOffset + appended);
-                }
-
-                if (checksum is not null)
-                {
-                    var actualHash = hasher!.GetHashAndReset();
-                    if (!CryptographicOperations.FixedTimeEquals(actualHash, checksum.ExpectedDigest))
-                    {
-                        file.SetLength(expectedOffset);
-                        await file.FlushAsync(CancellationToken.None).ConfigureAwait(false);
-                        return new TusAppendResult(TusAppendStatus.ChecksumMismatch, expectedOffset, session);
-                    }
-                }
-
-                await file.FlushAsync(cancellationToken).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (checksum is null && appended > 0)
-            {
-                // Preserve committed partial bytes on disconnect when no atomic checksum was requested.
-                await file.FlushAsync(CancellationToken.None).ConfigureAwait(false);
-                var partialSession = session with { UploadOffset = expectedOffset + appended };
-                slot.Session = partialSession;
-                await WriteMetadataAsync(partialSession, CancellationToken.None).ConfigureAwait(false);
-                throw;
-            }
-            catch (Exception) when (checksum is not null)
-            {
-                file.SetLength(expectedOffset);
-                await file.FlushAsync(CancellationToken.None).ConfigureAwait(false);
-                throw;
-            }
-
-            var updated = session with { UploadOffset = expectedOffset + appended };
-            slot.Session = updated;
-            await WriteMetadataAsync(updated, cancellationToken).ConfigureAwait(false);
-            return new TusAppendResult(TusAppendStatus.Appended, updated.UploadOffset, updated);
+            return await AppendChunkDataAsync(slot, session, request, remaining, cancellationToken)
+                .ConfigureAwait(false);
         }
         finally
         {
@@ -314,12 +200,7 @@ public sealed class DiskTusUploadStore : ITusUploadStore
         }
 
         EnsureInitialized();
-        SessionSlot? slot;
-        lock (_gate)
-        {
-            _slots.TryGetValue(id, out slot);
-        }
-
+        var slot = TryGetSlot(id);
         if (slot is null || !string.Equals(slot.Session.OwnerId, ownerId, StringComparison.Ordinal))
         {
             throw new FileNotFoundException("Upload session was not found.");
@@ -345,12 +226,7 @@ public sealed class DiskTusUploadStore : ITusUploadStore
         }
 
         EnsureInitialized();
-        SessionSlot? slot;
-        lock (_gate)
-        {
-            _slots.TryGetValue(id, out slot);
-        }
-
+        var slot = TryGetSlot(id);
         if (slot is null)
         {
             TryDeleteFiles(id);
@@ -394,6 +270,177 @@ public sealed class DiskTusUploadStore : ITusUploadStore
         }
 
         return removed;
+    }
+
+    private SessionSlot? TryGetSlot(string id)
+    {
+        lock (_gate)
+        {
+            _slots.TryGetValue(id, out var slot);
+            return slot;
+        }
+    }
+
+    private TusAppendResult? ValidateAppendPreconditions(
+        SessionSlot slot,
+        TusAppendRequest request)
+    {
+        var session = slot.Session;
+        if (IsExpired(session))
+        {
+            RemoveSlot(request.Id, slot);
+            TryDeleteFiles(request.Id);
+            return new TusAppendResult(TusAppendStatus.NotFound);
+        }
+
+        if (!string.Equals(session.OwnerId, request.OwnerId, StringComparison.Ordinal))
+        {
+            return new TusAppendResult(TusAppendStatus.Forbidden);
+        }
+
+        if (session.UploadOffset != request.ExpectedOffset)
+        {
+            return new TusAppendResult(TusAppendStatus.OffsetConflict, session.UploadOffset, session);
+        }
+
+        var remaining = session.UploadLength - request.ExpectedOffset;
+        if (request.ContentLength is > 0 && request.ContentLength.Value > remaining)
+        {
+            throw new UploadRejectedException(UploadError.TooLarge, "Chunk exceeds the declared Upload-Length.");
+        }
+
+        return null;
+    }
+
+    private static async Task<TusAppendResult> AppendEmptyChunkAsync(
+        TusUploadSession session,
+        TusAppendRequest request,
+        CancellationToken cancellationToken)
+    {
+        var probe = new byte[1];
+        var extra = await request.Content.ReadAsync(probe, cancellationToken).ConfigureAwait(false);
+        if (extra > 0)
+        {
+            throw new UploadRejectedException(
+                UploadError.TooLarge,
+                "Chunk exceeds the declared Upload-Length.");
+        }
+
+        if (request.Checksum is not null)
+        {
+            var emptyHash = SHA256.HashData(ReadOnlySpan<byte>.Empty);
+            if (!CryptographicOperations.FixedTimeEquals(emptyHash, request.Checksum.ExpectedDigest))
+            {
+                return new TusAppendResult(TusAppendStatus.ChecksumMismatch, request.ExpectedOffset, session);
+            }
+        }
+
+        return new TusAppendResult(TusAppendStatus.Appended, request.ExpectedOffset, session);
+    }
+
+    private async Task<TusAppendResult> AppendChunkDataAsync(
+        SessionSlot slot,
+        TusUploadSession session,
+        TusAppendRequest request,
+        long remaining,
+        CancellationToken cancellationToken)
+    {
+        using var hasher = request.Checksum is not null ? IncrementalHash.CreateHash(HashAlgorithmName.SHA256) : null;
+        var writeState = new ChunkWriteState();
+
+        await using var file = new FileStream(
+            PartPath(request.Id),
+            FileMode.Open,
+            FileAccess.ReadWrite,
+            FileShare.None,
+            CopyBufferSize,
+            FileOptions.Asynchronous);
+        file.Seek(request.ExpectedOffset, SeekOrigin.Begin);
+
+        try
+        {
+            await CopyChunkToFileAsync(file, request, remaining, hasher, writeState, cancellationToken)
+                .ConfigureAwait(false);
+
+            if (request.Checksum is not null
+                && !await VerifyAndTruncateOnMismatchAsync(file, hasher!, request.Checksum, request.ExpectedOffset)
+                    .ConfigureAwait(false))
+            {
+                return new TusAppendResult(TusAppendStatus.ChecksumMismatch, request.ExpectedOffset, session);
+            }
+
+            await file.FlushAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (request.Checksum is null && writeState.Appended > 0)
+        {
+            // Preserve committed partial bytes on disconnect when no atomic checksum was requested.
+            await file.FlushAsync(CancellationToken.None).ConfigureAwait(false);
+            var partialSession = session with { UploadOffset = request.ExpectedOffset + writeState.Appended };
+            slot.Session = partialSession;
+            await WriteMetadataAsync(partialSession, CancellationToken.None).ConfigureAwait(false);
+            throw;
+        }
+        catch (Exception) when (request.Checksum is not null)
+        {
+            file.SetLength(request.ExpectedOffset);
+            await file.FlushAsync(CancellationToken.None).ConfigureAwait(false);
+            throw;
+        }
+
+        var updated = session with { UploadOffset = request.ExpectedOffset + writeState.Appended };
+        slot.Session = updated;
+        await WriteMetadataAsync(updated, cancellationToken).ConfigureAwait(false);
+        return new TusAppendResult(TusAppendStatus.Appended, updated.UploadOffset, updated);
+    }
+
+    private static async Task CopyChunkToFileAsync(
+        FileStream file,
+        TusAppendRequest request,
+        long remaining,
+        IncrementalHash? hasher,
+        ChunkWriteState writeState,
+        CancellationToken cancellationToken)
+    {
+        var buffer = new byte[CopyBufferSize];
+        while (true)
+        {
+            var read = await request.Content.ReadAsync(buffer, cancellationToken).ConfigureAwait(false);
+            if (read == 0)
+            {
+                return;
+            }
+
+            if (writeState.Appended + read > remaining)
+            {
+                file.SetLength(request.ExpectedOffset);
+                await file.FlushAsync(CancellationToken.None).ConfigureAwait(false);
+                throw new UploadRejectedException(
+                    UploadError.TooLarge,
+                    "Chunk exceeds the declared Upload-Length.");
+            }
+
+            await file.WriteAsync(buffer.AsMemory(0, read), cancellationToken).ConfigureAwait(false);
+            hasher?.AppendData(buffer, 0, read);
+            writeState.Appended += read;
+            request.Progress?.Report(request.ExpectedOffset + writeState.Appended);
+        }
+    }
+
+    private static async Task<bool> VerifyAndTruncateOnMismatchAsync(
+        FileStream file,
+        IncrementalHash hasher,
+        TusChecksum checksum,
+        long expectedOffset)
+    {
+        var actualHash = hasher.GetHashAndReset();
+        if (CryptographicOperations.FixedTimeEquals(actualHash, checksum.ExpectedDigest))
+        {
+            return true;
+        }
+
+        file.SetLength(expectedOffset);
+        await file.FlushAsync(CancellationToken.None).ConfigureAwait(false);
+        return false;
     }
 
     private void EnsureInitialized()
@@ -493,7 +540,10 @@ public sealed class DiskTusUploadStore : ITusUploadStore
             {
                 File.Delete(tempPath);
             }
-            catch (IOException) { }
+            catch (IOException)
+            {
+                // Best-effort cleanup of the temporary metadata file after move or failure.
+            }
         }
     }
 
@@ -509,8 +559,14 @@ public sealed class DiskTusUploadStore : ITusUploadStore
         {
             File.Delete(path);
         }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
+        catch (IOException)
+        {
+            // Best-effort staging file cleanup ignores concurrent removal or transient lock errors.
+        }
+        catch (UnauthorizedAccessException)
+        {
+            // Best-effort staging file cleanup ignores permission races on already-closing handles.
+        }
     }
 
     private string PartPath(string id) => Path.Combine(_directory, id + ".part");
@@ -519,6 +575,11 @@ public sealed class DiskTusUploadStore : ITusUploadStore
 
     private static bool IsValidId(string id) =>
         id is { Length: 32 } && Guid.TryParseExact(id, "N", out _);
+
+    private sealed class ChunkWriteState
+    {
+        public long Appended { get; set; }
+    }
 
     private sealed class SessionSlot(TusUploadSession session)
     {
