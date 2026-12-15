@@ -70,6 +70,15 @@ public sealed class DefaultAsyncUploadExecutor(
             return Results.BadRequest(new { error = "InvalidUploadId" });
         }
 
+        if (_dispatcherSelector is IUploadJobDispatcherAvailability availability
+            && !availability.CanDispatch(options.Mode))
+        {
+            return Results.Problem(
+                title: "Async scan dispatcher unavailable.",
+                detail: DefaultUploadJobDispatcherSelector.FormatUnavailableMessage(options.Mode),
+                statusCode: StatusCodes.Status503ServiceUnavailable);
+        }
+
         using var scope = _scopeFactory.FromServiceProvider(context.RequestServices);
         var source = scope.GetRequiredSource(options.SourceName);
         var pipeline = scope.GetRequiredPipeline(options.PipelineName);
@@ -131,29 +140,8 @@ public sealed class DefaultAsyncUploadExecutor(
 
         await _jobStore.CreateAsync(job, cancellationToken).ConfigureAwait(false);
 
-        try
-        {
-            await _dispatcherSelector.DispatchAsync(job, cancellationToken).ConfigureAwait(false);
-        }
-        catch (UploadDispatcherUnavailableException error)
-        {
-            await RollbackAcceptedJobAsync(quarantine, job).ConfigureAwait(false);
-            return Results.Problem(
-                title: "Async scan dispatcher unavailable.",
-                detail: error.Message,
-                statusCode: StatusCodes.Status503ServiceUnavailable);
-        }
-        catch (UploadRejectedException error)
-        {
-            await RollbackAcceptedJobAsync(quarantine, job).ConfigureAwait(false);
-            return UploadEndpoints.ToResult(error);
-        }
-        catch
-        {
-            await RollbackAcceptedJobAsync(quarantine, job).ConfigureAwait(false);
-            throw;
-        }
-
+        // Emit acceptance notifications before dispatching so concurrent workers or external
+        // brokers cannot publish Scanning/ScanCompleted/UploadPromoted ahead of UploadAccepted.
         if (rawProgress is not null)
         {
             await UploadPipeline.ReportAsync(
@@ -164,6 +152,62 @@ public sealed class DefaultAsyncUploadExecutor(
 
         await _eventNotifier.NotifyBestEffortAsync(job, UploadEventType.UploadAccepted, CancellationToken.None)
             .ConfigureAwait(false);
+
+        try
+        {
+            await _dispatcherSelector.DispatchAsync(job, cancellationToken).ConfigureAwait(false);
+        }
+        catch (UploadDispatcherUnavailableException error)
+        {
+            await RollbackAcceptedJobAsync(
+                    quarantine,
+                    job,
+                    rawProgress,
+                    canceled: false,
+                    errorCode: "DispatcherUnavailable",
+                    errorMessage: error.Message)
+                .ConfigureAwait(false);
+            return Results.Problem(
+                title: "Async scan dispatcher unavailable.",
+                detail: error.Message,
+                statusCode: StatusCodes.Status503ServiceUnavailable);
+        }
+        catch (UploadRejectedException error)
+        {
+            await RollbackAcceptedJobAsync(
+                    quarantine,
+                    job,
+                    rawProgress,
+                    canceled: false,
+                    errorCode: error.Error.ToString(),
+                    errorMessage: error.Message)
+                .ConfigureAwait(false);
+            return UploadEndpoints.ToResult(error);
+        }
+        catch (OperationCanceledException error) when (cancellationToken.IsCancellationRequested)
+        {
+            await RollbackAcceptedJobAsync(
+                    quarantine,
+                    job,
+                    rawProgress,
+                    canceled: true,
+                    errorCode: "Canceled",
+                    errorMessage: error.Message)
+                .ConfigureAwait(false);
+            throw;
+        }
+        catch (Exception error)
+        {
+            await RollbackAcceptedJobAsync(
+                    quarantine,
+                    job,
+                    rawProgress,
+                    canceled: false,
+                    errorCode: "DispatchFailed",
+                    errorMessage: error.Message)
+                .ConfigureAwait(false);
+            throw;
+        }
 
         var statusUrl = UploadJobHttpMapper.FormatStatusUrl(options.StatusUrlTemplate, job.JobId);
         var response = new AsyncUploadAcceptedResponse(
@@ -283,12 +327,37 @@ public sealed class DefaultAsyncUploadExecutor(
 
     private async Task RollbackAcceptedJobAsync(
         IUploadStorage quarantine,
-        UploadJob job)
+        UploadJob job,
+        IUploadProgress? rawProgress,
+        bool canceled,
+        string errorCode,
+        string errorMessage)
     {
         await _jobStore.DeleteAsync(job.JobId, CancellationToken.None).ConfigureAwait(false);
         await _quarantineCleanup.DeleteBestEffortAsync(
             quarantine,
             job.Files,
             cancellationToken: CancellationToken.None).ConfigureAwait(false);
+
+        if (rawProgress is not null)
+        {
+            await UploadPipeline.ReportAsync(
+                rawProgress,
+                new UploadProgress(canceled ? UploadStage.Canceled : UploadStage.Failed),
+                CancellationToken.None).ConfigureAwait(false);
+        }
+
+        var terminalJob = job with
+        {
+            Status = canceled ? UploadJobStatus.Canceled : UploadJobStatus.Failed,
+            UpdatedAtUtc = _timeProvider.GetUtcNow(),
+            ErrorCode = errorCode,
+            ErrorMessage = errorMessage,
+        };
+        await _eventNotifier.NotifyBestEffortAsync(
+                terminalJob,
+                canceled ? UploadEventType.UploadCanceled : UploadEventType.UploadFailed,
+                CancellationToken.None)
+            .ConfigureAwait(false);
     }
 }

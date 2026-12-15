@@ -279,11 +279,15 @@ public sealed class FileScanVerdictProcessor(
                 Files = promotedFiles,
                 UpdatedAtUtc = _timeProvider.GetUtcNow(),
             };
-            await _jobStore.TryTransitionAsync(
+            var transitioned = await _jobStore.TryTransitionAsync(
                 promotingJob.JobId,
                 UploadJobStatus.Promoting,
                 completedJob,
                 CancellationToken.None).ConfigureAwait(false);
+            if (!transitioned)
+            {
+                return VerdictProcessingOutcome.IgnoredAlreadyTerminal;
+            }
 
             var totalBytes = promotedFiles.Sum(f => f.File.Length);
             FileTransferTelemetry.RecordUploadCompleted(
@@ -319,10 +323,14 @@ public sealed class FileScanVerdictProcessor(
                 ErrorCode = ex is UploadRejectedException rejected ? rejected.Error.ToString() : "PromotionFailed",
                 ErrorMessage = ex.Message,
             };
-            await _jobStore.TryUpdateAsync(
+            var updated = await _jobStore.TryUpdateAsync(
                 promotingJob.JobId,
                 current => current.IsTerminal ? null : failedJob,
                 CancellationToken.None).ConfigureAwait(false);
+            if (updated is null)
+            {
+                return VerdictProcessingOutcome.IgnoredAlreadyTerminal;
+            }
 
             FileTransferTelemetry.RecordUploadCompleted(
                 "mode2b",
