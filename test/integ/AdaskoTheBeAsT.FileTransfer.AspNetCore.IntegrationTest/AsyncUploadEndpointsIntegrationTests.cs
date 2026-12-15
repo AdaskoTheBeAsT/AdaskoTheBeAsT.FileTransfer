@@ -95,7 +95,8 @@ public sealed class AsyncUploadEndpointsIntegrationTests : IDisposable
         using var bobResp = await http.SendAsync(bobReq, ct);
         bobResp.StatusCode.Should().Be(HttpStatusCode.NotFound);
 
-        // Domain events published in order.
+        // Domain events published in strict causal order.
+        await events.WaitForEventAsync(UploadEventType.UploadPromoted, ct);
         events.Events.Select(e => e.EventType).Should().ContainInOrder(
             UploadEventType.UploadAccepted,
             UploadEventType.ScanCompleted,
@@ -152,7 +153,10 @@ public sealed class AsyncUploadEndpointsIntegrationTests : IDisposable
         Directory.Exists(Path.Combine(_root, "final"))
             .Should()
             .BeFalse();
-        events.Events.Select(e => e.EventType).Should().Contain(UploadEventType.UploadRejected);
+        await events.WaitForEventAsync(UploadEventType.UploadRejected, ct);
+        events.Events.Select(e => e.EventType).Should().ContainInOrder(
+            UploadEventType.UploadAccepted,
+            UploadEventType.UploadRejected);
     }
 
     [Fact]
@@ -437,11 +441,16 @@ public sealed class AsyncUploadEndpointsIntegrationTests : IDisposable
         var finalStatus = await PollUntilTerminalAsync(http, $"/uploads/status/{uploadId:D}", "alice", ct);
         finalStatus.Status.Should().Be(nameof(UploadJobStatus.Completed));
 
+        await progressNotifier.WaitForStageAsync(UploadStage.Completed, ct);
         var stages = progressNotifier.Stages.ToArray();
-        stages.Should().Contain(UploadStage.PendingScan);
-        stages.Should().Contain(UploadStage.Scanning);
-        stages.Should().Contain(UploadStage.Promoting);
-        stages.Should().Contain(UploadStage.Completed);
+        stages.Should().ContainInOrder(
+            UploadStage.Receiving,
+            UploadStage.CheckingMime,
+            UploadStage.Storing,
+            UploadStage.PendingScan,
+            UploadStage.Scanning,
+            UploadStage.Promoting,
+            UploadStage.Completed);
 
         await app.StopAsync(ct);
     }
@@ -539,6 +548,9 @@ public sealed class AsyncUploadEndpointsIntegrationTests : IDisposable
 
     private sealed class RecordingEventPublisher : IUploadEventPublisher
     {
+        private readonly Lock _gate = new();
+        private readonly List<TaskCompletionSource> _waiters = [];
+
         public ConcurrentQueue<UploadDomainEvent> Events { get; } = new();
 
         public ValueTask PublishAsync(
@@ -546,25 +558,124 @@ public sealed class AsyncUploadEndpointsIntegrationTests : IDisposable
             CancellationToken cancellationToken = default)
         {
             Events.Enqueue(domainEvent);
+            SignalWaiters();
             return ValueTask.CompletedTask;
+        }
+
+        public async Task WaitForEventAsync(
+            UploadEventType eventType,
+            CancellationToken cancellationToken)
+        {
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(10));
+
+            while (true)
+            {
+                Task waitTask;
+                lock (_gate)
+                {
+                    if (Events.Any(e => e.EventType == eventType))
+                    {
+                        return;
+                    }
+
+                    var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    _waiters.Add(tcs);
+                    waitTask = tcs.Task;
+                }
+
+                await waitTask.WaitAsync(timeoutCts.Token);
+            }
+        }
+
+        private void SignalWaiters()
+        {
+            List<TaskCompletionSource>? toNotify = null;
+            lock (_gate)
+            {
+                if (_waiters.Count > 0)
+                {
+                    toNotify = [.. _waiters];
+                    _waiters.Clear();
+                }
+            }
+
+            if (toNotify is not null)
+            {
+                for (var i = 0; i < toNotify.Count; i++)
+                {
+                    toNotify[i].TrySetResult();
+                }
+            }
         }
     }
 
     private sealed class RecordingProgressNotifier : IUploadProgressNotifier
     {
+        private readonly Lock _gate = new();
+        private readonly List<TaskCompletionSource> _waiters = [];
+
         public ConcurrentQueue<UploadStage> Stages { get; } = new();
 
         public IUploadProgress ForUser(
             string userId,
-            Guid operationId) => new Sink(Stages);
+            Guid operationId) => new Sink(this);
 
-        private sealed class Sink(ConcurrentQueue<UploadStage> stages) : IUploadProgress
+        public async Task WaitForStageAsync(
+            UploadStage stage,
+            CancellationToken cancellationToken)
+        {
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(10));
+
+            while (true)
+            {
+                Task waitTask;
+                lock (_gate)
+                {
+                    if (Stages.Contains(stage))
+                    {
+                        return;
+                    }
+
+                    var tcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    _waiters.Add(tcs);
+                    waitTask = tcs.Task;
+                }
+
+                await waitTask.WaitAsync(timeoutCts.Token);
+            }
+        }
+
+        private void Record(UploadStage stage)
+        {
+            Stages.Enqueue(stage);
+            List<TaskCompletionSource>? toNotify = null;
+            lock (_gate)
+            {
+                if (_waiters.Count > 0)
+                {
+                    toNotify = [.. _waiters];
+                    _waiters.Clear();
+                }
+            }
+
+            if (toNotify is not null)
+            {
+                for (var i = 0; i < toNotify.Count; i++)
+                {
+                    toNotify[i].TrySetResult();
+                }
+            }
+        }
+
+        private sealed class Sink(RecordingProgressNotifier owner) : IUploadProgress
         {
             public ValueTask ReportAsync(
                 UploadProgress progress,
                 CancellationToken cancellationToken)
             {
-                stages.Enqueue(progress.Stage);
+                owner.Record(progress.Stage);
                 return ValueTask.CompletedTask;
             }
         }

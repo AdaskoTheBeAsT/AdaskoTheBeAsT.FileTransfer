@@ -177,11 +177,15 @@ public sealed class DefaultUploadJobProcessor(
                 Files = promotedFiles,
                 UpdatedAtUtc = _timeProvider.GetUtcNow(),
             };
-            await _jobStore.TryTransitionAsync(
+            var transitioned = await _jobStore.TryTransitionAsync(
                 jobId,
                 UploadJobStatus.Promoting,
                 completedJob,
                 CancellationToken.None).ConfigureAwait(false);
+            if (!transitioned)
+            {
+                return;
+            }
 
             var totalBytes = promotedFiles.Sum(f => f.File.Length);
             FileTransferTelemetry.RecordUploadCompleted(
@@ -215,10 +219,15 @@ public sealed class DefaultUploadJobProcessor(
                 ErrorCode = "Canceled",
                 ErrorMessage = "Upload job was canceled.",
             };
-            await _jobStore.TryUpdateAsync(
+            var updated = await _jobStore.TryUpdateAsync(
                 jobId,
                 current => current.IsTerminal ? null : canceledJob,
                 CancellationToken.None).ConfigureAwait(false);
+            if (updated is null)
+            {
+                return;
+            }
+
             FileTransferTelemetry.RecordUploadCompleted(
                 "mode2a",
                 "canceled",
@@ -246,10 +255,15 @@ public sealed class DefaultUploadJobProcessor(
                 ErrorCode = ex is UploadRejectedException rejected ? rejected.Error.ToString() : "ProcessingFailed",
                 ErrorMessage = ex.Message,
             };
-            await _jobStore.TryUpdateAsync(
+            var updated = await _jobStore.TryUpdateAsync(
                 jobId,
                 current => current.IsTerminal ? null : failedJob,
                 CancellationToken.None).ConfigureAwait(false);
+            if (updated is null)
+            {
+                return;
+            }
+
             FileTransferTelemetry.RecordUploadCompleted(
                 "mode2a",
                 "failed",
@@ -370,11 +384,15 @@ public sealed class DefaultUploadJobProcessor(
             ErrorCode = errorCode,
             ErrorMessage = errorMessage,
         };
-        await _jobStore.TryTransitionAsync(
+        var transitioned = await _jobStore.TryTransitionAsync(
             scanningJob.JobId,
             UploadJobStatus.Scanning,
             updated,
             CancellationToken.None).ConfigureAwait(false);
+        if (!transitioned)
+        {
+            return;
+        }
 
         FileTransferTelemetry.RecordUploadCompleted(
             "mode2a",

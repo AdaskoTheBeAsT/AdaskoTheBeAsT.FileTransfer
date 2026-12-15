@@ -236,6 +236,16 @@ public interface IUploadJobDispatcherSelector
         CancellationToken cancellationToken = default);
 }
 
+/// <summary>
+/// Optional capability interface implemented by <see cref="IUploadJobDispatcherSelector"/> implementations
+/// that can verify whether a dispatcher is registered for a given <see cref="UploadJobMode"/> before
+/// staging files, persisting jobs, or publishing acceptance notifications.
+/// </summary>
+public interface IUploadJobDispatcherAvailability
+{
+    bool CanDispatch(UploadJobMode mode);
+}
+
 /// <summary>Thrown when no registered <see cref="IUploadJobDispatcher"/> can handle a job's <see cref="UploadJobMode"/>.</summary>
 public sealed class UploadDispatcherUnavailableException(
     UploadJobMode mode,
@@ -297,7 +307,8 @@ public sealed class ExternalAsyncScanDispatcherAdapter(
 }
 
 /// <summary>Default <see cref="IUploadJobDispatcherSelector"/> choosing the highest-priority applicable <see cref="IUploadJobDispatcher"/>.</summary>
-public sealed class DefaultUploadJobDispatcherSelector : IUploadJobDispatcherSelector
+public sealed class DefaultUploadJobDispatcherSelector
+    : IUploadJobDispatcherSelector, IUploadJobDispatcherAvailability
 {
     private readonly IUploadJobDispatcher[] _dispatchers;
 
@@ -308,6 +319,19 @@ public sealed class DefaultUploadJobDispatcherSelector : IUploadJobDispatcherSel
             .Where(static d => d is not null)
             .OrderByDescending(static d => d.Priority)
             .ToArray();
+    }
+
+    public bool CanDispatch(UploadJobMode mode)
+    {
+        for (var i = 0; i < _dispatchers.Length; i++)
+        {
+            if (_dispatchers[i].CanDispatch(mode))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     public Task DispatchAsync(
@@ -325,10 +349,13 @@ public sealed class DefaultUploadJobDispatcherSelector : IUploadJobDispatcherSel
 
         throw new UploadDispatcherUnavailableException(
             job.Mode,
-            job.Mode == UploadJobMode.CloudAsync
-                ? "Mode 2B (CloudAsync) requires an IAsyncScanDispatcher registration."
-                : $"No IUploadJobDispatcher is configured for mode '{job.Mode}'.");
+            FormatUnavailableMessage(job.Mode));
     }
+
+    internal static string FormatUnavailableMessage(UploadJobMode mode) =>
+        mode == UploadJobMode.CloudAsync
+            ? "Mode 2B (CloudAsync) requires an IAsyncScanDispatcher registration."
+            : $"No IUploadJobDispatcher is configured for mode '{mode}'.";
 }
 
 /// <summary>Tracks cancellation tokens for in-flight asynchronous upload jobs so <c>MapUploadCancel</c> can interrupt work.</summary>
