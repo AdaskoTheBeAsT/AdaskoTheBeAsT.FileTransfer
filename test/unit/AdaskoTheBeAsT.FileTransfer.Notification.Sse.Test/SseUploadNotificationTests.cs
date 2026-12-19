@@ -251,6 +251,23 @@ public sealed class SseUploadNotificationTests
             MaxConnectionDuration = TimeSpan.Zero,
         }.Validate();
         badDuration.Should().ThrowExactly<ArgumentOutOfRangeException>();
+
+        Action nullPublisher = () => _ = new SseUploadProgressTransport(null!);
+        nullPublisher.Should().ThrowExactly<ArgumentNullException>();
+
+        var broker = new InMemoryUploadProgressStreamBroker();
+        Action emptyOpId = () => _ = broker.SubscribeAsync("alice", Guid.Empty, TestContext.Current.CancellationToken);
+        emptyOpId.Should().ThrowExactly<ArgumentException>();
+    }
+
+    [Fact]
+    public void MapUploadProgressStreamThrowsWhenSseServicesAreNotRegistered()
+    {
+        var builder = Microsoft.AspNetCore.Builder.WebApplication.CreateBuilder();
+        using var app = builder.Build();
+        Action mapWithoutRegistration = () => app.MapSseUploadNotifications("/events/upload-progress", "UploadPolicy");
+        mapWithoutRegistration.Should().ThrowExactly<InvalidOperationException>()
+            .WithMessage("*AddSseUploadNotifications*");
     }
 
     private sealed class CustomStreamBackplane :

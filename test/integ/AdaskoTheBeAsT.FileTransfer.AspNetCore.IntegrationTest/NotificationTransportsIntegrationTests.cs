@@ -47,9 +47,9 @@ public sealed class NotificationTransportsIntegrationTests : IDisposable
         var token = deadline.Token;
 
         await using var app = await StartAppAsync(
-            token,
             enableSignalR: false,
-            enableSse: false);
+            enableSse: false,
+            token: token);
         var origin = new Uri(app.Urls.Should().ContainSingle().Which);
         using var http = new HttpClient { BaseAddress = origin };
 
@@ -68,10 +68,10 @@ public sealed class NotificationTransportsIntegrationTests : IDisposable
         var token = deadline.Token;
 
         await using var app = await StartAppAsync(
-            token,
             enableSignalR: false,
             enableSse: true,
-            useCompositeTarget: true);
+            useCompositeTarget: true,
+            token: token);
         var origin = new Uri(app.Urls.Should().ContainSingle().Which);
         using var http = new HttpClient { BaseAddress = origin };
 
@@ -136,10 +136,10 @@ public sealed class NotificationTransportsIntegrationTests : IDisposable
         var token = deadline.Token;
 
         await using var app = await StartAppAsync(
-            token,
             enableSignalR: false,
             enableSse: true,
-            enableAsync: true);
+            enableAsync: true,
+            token: token);
         var origin = new Uri(app.Urls.Should().ContainSingle().Which);
         using var http = new HttpClient { BaseAddress = origin };
 
@@ -180,9 +180,9 @@ public sealed class NotificationTransportsIntegrationTests : IDisposable
         var token = deadline.Token;
 
         await using var app = await StartAppAsync(
-            token,
             enableSignalR: true,
-            enableSse: true);
+            enableSse: true,
+            token: token);
         var origin = new Uri(app.Urls.Should().ContainSingle().Which);
         using var http = new HttpClient { BaseAddress = origin };
 
@@ -276,7 +276,6 @@ public sealed class NotificationTransportsIntegrationTests : IDisposable
         var token = deadline.Token;
 
         await using var app = await StartAppAsync(
-            token,
             enableSignalR: false,
             enableSse: true,
             configureSse: o =>
@@ -285,7 +284,8 @@ public sealed class NotificationTransportsIntegrationTests : IDisposable
                 o.MaxTotalConnections = 10;
                 o.HeartbeatInterval = TimeSpan.FromMilliseconds(100);
                 o.MaxConnectionDuration = TimeSpan.FromSeconds(30);
-            });
+            },
+            token: token);
         var origin = new Uri(app.Urls.Should().ContainSingle().Which);
         using var http = new HttpClient { BaseAddress = origin };
 
@@ -346,7 +346,7 @@ public sealed class NotificationTransportsIntegrationTests : IDisposable
         // 6. Expiring auth ticket automatically closes the SSE stream, and expired tickets return 401
         var clock = new FakeTimeProvider(new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero));
         var expiresAt = clock.GetUtcNow().AddSeconds(5);
-        await using var expiringApp = await StartExpiringAuthSseAppAsync(token, clock, expiresAt);
+        await using var expiringApp = await StartExpiringAuthSseAppAsync(clock, expiresAt, token);
         var expOrigin = new Uri(expiringApp.Urls.Should().ContainSingle().Which);
         using var expHttp = new HttpClient { BaseAddress = expOrigin };
         using var expRes = await expHttp.GetAsync("/events/uploads", HttpCompletionOption.ResponseHeadersRead, token);
@@ -372,11 +372,11 @@ public sealed class NotificationTransportsIntegrationTests : IDisposable
         var token = deadline.Token;
 
         await using var app = await StartAppAsync(
-            token,
             enableSignalR: true,
             enableSse: true,
             enableAsync: true,
-            useMultiDetectorAndScanner: true);
+            useMultiDetectorAndScanner: true,
+            token: token);
         var origin = new Uri(app.Urls.Should().ContainSingle().Which);
         using var http = new HttpClient { BaseAddress = origin };
 
@@ -492,13 +492,13 @@ public sealed class NotificationTransportsIntegrationTests : IDisposable
     }
 
     private async Task<WebApplication> StartAppAsync(
-        CancellationToken token,
         bool enableSignalR,
         bool enableSse,
         bool enableAsync = false,
         bool useCompositeTarget = false,
         Action<SseUploadNotificationOptions>? configureSse = null,
-        bool useMultiDetectorAndScanner = false)
+        bool useMultiDetectorAndScanner = false,
+        CancellationToken token = default)
     {
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
@@ -616,9 +616,9 @@ public sealed class NotificationTransportsIntegrationTests : IDisposable
     }
 
     private static async Task<WebApplication> StartExpiringAuthSseAppAsync(
-        CancellationToken token,
         TimeProvider timeProvider,
-        DateTimeOffset expiresAtUtc)
+        DateTimeOffset expiresAtUtc,
+        CancellationToken token)
     {
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();

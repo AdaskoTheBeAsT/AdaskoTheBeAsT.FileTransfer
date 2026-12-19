@@ -99,6 +99,32 @@ public sealed class LibmagicUploadMimeDetectorTests
         }
     }
 
+    [Fact]
+    public async Task DetectResultHandlesEmptyInputsAndUnmappedLibmagicMimeTypesAsync()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var detector = new LibmagicUploadMimeDetector(new());
+
+        var emptyBufferResult = detector.DetectResult([], 0, "empty.txt");
+        emptyBufferResult.MimeType.Should().BeNull();
+        emptyBufferResult.Extension.Should().BeNull();
+        emptyBufferResult.ExtensionMatchesMimeType.Should().BeFalse();
+
+        using var emptyStream = new MemoryStream();
+        var emptyStreamResult = await detector.DetectResultAsync(emptyStream, "empty.txt", ct);
+        emptyStreamResult.MimeType.Should().BeNull();
+        emptyStreamResult.Extension.Should().BeNull();
+        emptyStreamResult.ExtensionMatchesMimeType.Should().BeFalse();
+
+        var cSource = "#include <stdio.h>\nint main(void) { return 0; }\n"u8.ToArray();
+        var cResult = detector.DetectResult(cSource, cSource.Length, "main.c");
+        cResult.MimeType.Should().NotBeNullOrWhiteSpace();
+
+        var shellScript = "#!/bin/sh\necho hello\n"u8.ToArray();
+        var shResult = detector.DetectResult(shellScript, shellScript.Length, "run.sh");
+        shResult.MimeType.Should().NotBeNullOrWhiteSpace();
+    }
+
     private sealed class StubScanner : IUploadScanner
     {
         public long MaximumFileBytes => 1024;

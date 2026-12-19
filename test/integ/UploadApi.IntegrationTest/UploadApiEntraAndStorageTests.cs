@@ -176,7 +176,8 @@ public sealed class UploadApiEntraAndStorageTests : IDisposable
         using (var cfgRes = await client.GetAsync("/auth/config", ct))
         {
             cfgRes.StatusCode.Should().Be(HttpStatusCode.OK);
-            cfgRes.Headers.CacheControl?.NoStore.Should().BeTrue();
+            cfgRes.Headers.CacheControl.Should().NotBeNull();
+            cfgRes.Headers.CacheControl.NoStore.Should().BeTrue();
             var body = await cfgRes.Content.ReadAsStringAsync(ct);
             body.Should().NotContain("super-secret-must-never-leak");
             using var doc = JsonDocument.Parse(body);

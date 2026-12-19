@@ -32,13 +32,10 @@ public sealed class SseUploadNotificationOptions
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(MaxTotalConnections);
         ArgumentOutOfRangeException.ThrowIfLessThan(MaxTotalConnections, MaxConnectionsPerUser);
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(MaxConnectionDuration, TimeSpan.Zero);
-        if (HeartbeatInterval is { } interval
-            && interval != Timeout.InfiniteTimeSpan
-            && interval <= TimeSpan.Zero)
+        if (HeartbeatInterval.HasValue
+            && HeartbeatInterval.Value != Timeout.InfiniteTimeSpan)
         {
-            throw new ArgumentOutOfRangeException(
-                nameof(HeartbeatInterval),
-                "HeartbeatInterval must be positive, null, or Timeout.InfiniteTimeSpan.");
+            ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(HeartbeatInterval.Value, TimeSpan.Zero);
         }
     }
 

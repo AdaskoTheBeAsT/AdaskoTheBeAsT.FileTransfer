@@ -42,7 +42,7 @@ public sealed class UploadApiAsyncAndHybridTests : IDisposable
         uploadRes.StatusCode.Should().Be(HttpStatusCode.Accepted);
         uploadRes.Headers.Location.Should().NotBeNull();
         uploadRes.Headers.CacheControl.Should().NotBeNull();
-        uploadRes.Headers.CacheControl!.NoStore.Should().BeTrue();
+        uploadRes.Headers.CacheControl.NoStore.Should().BeTrue();
 
         var acceptedJson = await uploadRes.Content.ReadAsStringAsync(ct);
         using var acceptedDoc = JsonDocument.Parse(acceptedJson);
@@ -216,7 +216,8 @@ public sealed class UploadApiAsyncAndHybridTests : IDisposable
         using var sseReq = new HttpRequestMessage(HttpMethod.Get, $"/events/uploads?operationId={uploadId:D}");
         using var sseRes = await ownerClient.SendAsync(sseReq, HttpCompletionOption.ResponseHeadersRead, sseCts.Token);
         sseRes.StatusCode.Should().Be(HttpStatusCode.OK);
-        sseRes.Content.Headers.ContentType?.MediaType.Should().Be("text/event-stream");
+        sseRes.Content.Headers.ContentType.Should().NotBeNull();
+        sseRes.Content.Headers.ContentType.MediaType.Should().Be("text/event-stream");
         sseRes.Headers.TryGetValues("X-Accel-Buffering", out var buffering).Should().BeTrue();
         buffering.Should().Contain("no");
 

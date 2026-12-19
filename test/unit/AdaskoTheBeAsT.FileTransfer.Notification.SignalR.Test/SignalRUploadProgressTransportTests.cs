@@ -189,4 +189,11 @@ public sealed class SignalRUploadProgressTransportTests
         messages[1].Payload.Should().Be(
             new UploadScannerProgressEvent(id, 1, "YARA-X", "Completed", "Infected", "Rule_Suspicious", null, 7.5, "rules-v2"));
     }
+
+    [Fact]
+    public void ConstructorRejectsNullHubContext()
+    {
+        Action act = () => _ = new SignalRUploadProgressTransport(null!);
+        act.Should().ThrowExactly<ArgumentNullException>();
+    }
 }

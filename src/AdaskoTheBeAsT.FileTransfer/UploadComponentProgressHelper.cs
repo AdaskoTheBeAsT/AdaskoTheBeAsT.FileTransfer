@@ -175,18 +175,66 @@ public static class UploadComponentProgressHelper
 
         if (scanner is IProgressReportingUploadScanner reportingScanner)
         {
-            using var gate = scannerProgress is null ? null : new SemaphoreSlim(1, 1);
-            var callback = CreateSerializedScannerCallback(scannerProgress, fileNumber, gate);
-            var details = useStaged
-                ? await reportingScanner
-                    .ScanStagedFileDetailedAsync(stagedFile!, callback, cancellationToken)
-                    .ConfigureAwait(false)
-                : await reportingScanner
-                    .ScanDetailedAsync(source, length, callback, cancellationToken)
-                    .ConfigureAwait(false);
-            return (details?.Verdict ?? ScanVerdict.Unavailable, details, scanMode);
+            return await ScanWithReportingScannerAsync(
+                reportingScanner,
+                stagedFile,
+                source,
+                length,
+                fileNumber,
+                scannerProgress,
+                useStaged,
+                scanMode,
+                cancellationToken).ConfigureAwait(false);
         }
 
+        return await ScanWithNonReportingScannerAsync(
+            scanner,
+            stagedFile,
+            source,
+            length,
+            fileNumber,
+            scannerProgress,
+            useStaged,
+            scanMode,
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task<(ScanVerdict Verdict, UploadScanResult? Details, string ScanMode)>
+        ScanWithReportingScannerAsync(
+            IProgressReportingUploadScanner reportingScanner,
+            StagedScanFile? stagedFile,
+            Stream source,
+            long length,
+            int fileNumber,
+            IUploadProgress? scannerProgress,
+            bool useStaged,
+            string scanMode,
+            CancellationToken cancellationToken)
+    {
+        using var gate = scannerProgress is null ? null : new SemaphoreSlim(1, 1);
+        var callback = CreateSerializedScannerCallback(scannerProgress, fileNumber, gate);
+        var details = useStaged
+            ? await reportingScanner
+                .ScanStagedFileDetailedAsync(stagedFile!, callback, cancellationToken)
+                .ConfigureAwait(false)
+            : await reportingScanner
+                .ScanDetailedAsync(source, length, callback, cancellationToken)
+                .ConfigureAwait(false);
+        return (details?.Verdict ?? ScanVerdict.Unavailable, details, scanMode);
+    }
+
+    private static async Task<(ScanVerdict Verdict, UploadScanResult? Details, string ScanMode)>
+        ScanWithNonReportingScannerAsync(
+            IUploadScanner scanner,
+            StagedScanFile? stagedFile,
+            Stream source,
+            long length,
+            int fileNumber,
+            IUploadProgress? scannerProgress,
+            bool useStaged,
+            string scanMode,
+            CancellationToken cancellationToken)
+    {
         var scannerName = ResolveScannerName(scanner);
         var started = Stopwatch.GetTimestamp();
         if (scannerProgress is not null)
@@ -201,40 +249,32 @@ public static class UploadComponentProgressHelper
         {
             if (scanner is IDetailedUploadScanner detailedScanner)
             {
-                var details = useStaged
-                    ? await detailedScanner.ScanStagedFileDetailedAsync(stagedFile!, cancellationToken)
-                        .ConfigureAwait(false)
-                    : await detailedScanner.ScanDetailedAsync(source, length, cancellationToken)
-                        .ConfigureAwait(false);
-                var verdict = details?.Verdict ?? ScanVerdict.Unavailable;
-                await ReportNonReportingDetailedResultAsync(
-                    scannerProgress,
+                return await ScanWithDetailedScannerAsync(
+                    detailedScanner,
+                    stagedFile,
+                    source,
+                    length,
                     fileNumber,
                     scannerName,
-                    details,
+                    scannerProgress,
+                    useStaged,
+                    scanMode,
                     started,
                     cancellationToken).ConfigureAwait(false);
-                return (verdict, details, scanMode);
             }
 
-            var plainVerdict = useStaged
-                ? await ((IStagedUploadScanner)scanner).ScanStagedFileAsync(stagedFile!, cancellationToken)
-                    .ConfigureAwait(false)
-                : await scanner.ScanAsync(source, length, cancellationToken).ConfigureAwait(false);
-            if (scannerProgress is not null)
-            {
-                await UploadPipeline.ReportScannerAsync(
-                    scannerProgress,
-                    new UploadScannerProgress(
-                        fileNumber,
-                        scannerName,
-                        MapTerminalStatus(plainVerdict),
-                        plainVerdict,
-                        DurationMilliseconds: Stopwatch.GetElapsedTime(started).TotalMilliseconds),
-                    cancellationToken).ConfigureAwait(false);
-            }
-
-            return (plainVerdict, null, scanMode);
+            return await ScanWithPlainScannerAsync(
+                scanner,
+                stagedFile,
+                source,
+                length,
+                fileNumber,
+                scannerName,
+                scannerProgress,
+                useStaged,
+                scanMode,
+                started,
+                cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -242,23 +282,94 @@ public static class UploadComponentProgressHelper
         }
         catch (Exception ex)
         {
-            if (scannerProgress is not null)
-            {
-                await UploadPipeline.ReportScannerAsync(
-                    scannerProgress,
-                    new UploadScannerProgress(
-                        fileNumber,
-                        scannerName,
-                        UploadScannerStatus.Failed,
-                        ScanVerdict.Unavailable,
-                        Error: ex.Message,
-                        DurationMilliseconds: Stopwatch.GetElapsedTime(started).TotalMilliseconds),
-                    CancellationToken.None).ConfigureAwait(false);
-            }
-
+            await ReportScannerFailureAsync(scannerProgress, fileNumber, scannerName, ex, started)
+                .ConfigureAwait(false);
             throw;
         }
     }
+
+    private static async Task<(ScanVerdict Verdict, UploadScanResult? Details, string ScanMode)>
+        ScanWithDetailedScannerAsync(
+            IDetailedUploadScanner detailedScanner,
+            StagedScanFile? stagedFile,
+            Stream source,
+            long length,
+            int fileNumber,
+            string scannerName,
+            IUploadProgress? scannerProgress,
+            bool useStaged,
+            string scanMode,
+            long started,
+            CancellationToken cancellationToken)
+    {
+        var details = useStaged
+            ? await detailedScanner.ScanStagedFileDetailedAsync(stagedFile!, cancellationToken)
+                .ConfigureAwait(false)
+            : await detailedScanner.ScanDetailedAsync(source, length, cancellationToken)
+                .ConfigureAwait(false);
+        var verdict = details?.Verdict ?? ScanVerdict.Unavailable;
+        await ReportNonReportingDetailedResultAsync(
+            scannerProgress,
+            fileNumber,
+            scannerName,
+            details,
+            started,
+            cancellationToken).ConfigureAwait(false);
+        return (verdict, details, scanMode);
+    }
+
+    private static async Task<(ScanVerdict Verdict, UploadScanResult? Details, string ScanMode)>
+        ScanWithPlainScannerAsync(
+            IUploadScanner scanner,
+            StagedScanFile? stagedFile,
+            Stream source,
+            long length,
+            int fileNumber,
+            string scannerName,
+            IUploadProgress? scannerProgress,
+            bool useStaged,
+            string scanMode,
+            long started,
+            CancellationToken cancellationToken)
+    {
+        var plainVerdict = useStaged
+            ? await ((IStagedUploadScanner)scanner).ScanStagedFileAsync(stagedFile!, cancellationToken)
+                .ConfigureAwait(false)
+            : await scanner.ScanAsync(source, length, cancellationToken).ConfigureAwait(false);
+        if (scannerProgress is not null)
+        {
+            await UploadPipeline.ReportScannerAsync(
+                scannerProgress,
+                new UploadScannerProgress(
+                    fileNumber,
+                    scannerName,
+                    MapTerminalStatus(plainVerdict),
+                    plainVerdict,
+                    DurationMilliseconds: Stopwatch.GetElapsedTime(started).TotalMilliseconds),
+                cancellationToken).ConfigureAwait(false);
+        }
+
+        return (plainVerdict, null, scanMode);
+    }
+
+    private static ValueTask ReportScannerFailureAsync(
+        IUploadProgress? scannerProgress,
+        int fileNumber,
+        string scannerName,
+        Exception ex,
+        long started) =>
+        scannerProgress is null
+            ? ValueTask.CompletedTask
+            : UploadPipeline.ReportScannerAsync(
+                scannerProgress,
+                new UploadScannerProgress(
+                    fileNumber,
+                    scannerName,
+                    UploadScannerStatus.Failed,
+                    ScanVerdict.Unavailable,
+                    Error: ex.Message,
+                    DurationMilliseconds: Stopwatch.GetElapsedTime(started).TotalMilliseconds),
+                CancellationToken.None);
 
     public static async Task<(ScanVerdict Verdict, UploadScanResult? Details)> ScanStreamWithProgressAsync(
         IUploadScanner scanner,

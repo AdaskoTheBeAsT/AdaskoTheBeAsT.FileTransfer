@@ -121,7 +121,13 @@ public static class SseNotificationExtensions
             context.Response.Headers["X-Accel-Buffering"] = "no";
 
             return TypedResults.ServerSentEvents(
-                StreamWithHeartbeatsAsync(messages, streamCts, timeoutCts, options.HeartbeatInterval, timeProvider));
+                StreamWithHeartbeatsAsync(
+                    messages,
+                    streamCts,
+                    timeoutCts,
+                    options.HeartbeatInterval,
+                    timeProvider,
+                    context.RequestAborted));
         }
         catch (SseConnectionLimitExceededException)
         {
@@ -199,20 +205,14 @@ public static class SseNotificationExtensions
     {
         using var ownedTimeoutCts = timeoutCts;
         using var ownedCts = streamCts;
-        using var linked = cancellationToken.CanBeCanceled && cancellationToken != ownedCts.Token
-            ? CancellationTokenSource.CreateLinkedTokenSource(ownedCts.Token, cancellationToken)
-            : null;
+        using var linked = CreateLinkedStreamTokenSource(ownedCts, cancellationToken);
         var token = linked?.Token ?? ownedCts.Token;
 
         // Yield an initial heartbeat immediately after subscription is registered so HTTP response
         // headers flush at once and clients awaiting EventSource.onopen / fetch() never stall.
         yield return CreateHeartbeat(timeProvider);
 
-        var hasHeartbeat = heartbeatInterval is { } interval
-                           && interval != Timeout.InfiniteTimeSpan
-                           && interval > TimeSpan.Zero;
-        using var timer = hasHeartbeat ? new PeriodicTimer(heartbeatInterval!.Value, timeProvider) : null;
-
+        using var timer = CreateHeartbeatTimer(heartbeatInterval, timeProvider);
         var enumerator = messages.GetAsyncEnumerator(token);
         Task<bool>? moveNextTask = null;
         Task<bool>? timerTask = null;
@@ -221,79 +221,126 @@ public static class SseNotificationExtensions
         {
             while (!token.IsCancellationRequested)
             {
-                moveNextTask ??= enumerator.MoveNextAsync().AsTask();
-                if (timer is not null)
-                {
-                    timerTask ??= timer.WaitForNextTickAsync(token).AsTask();
-                }
+                var step = await ReadNextSseItemAsync(
+                    enumerator,
+                    timer,
+                    timeProvider,
+                    moveNextTask,
+                    timerTask,
+                    token).ConfigureAwait(false);
+                moveNextTask = step.MoveNextTask;
+                timerTask = step.TimerTask;
 
-                SseItem<object>? nextItem = null;
-                var ended = false;
-                try
-                {
-                    var completed = timerTask is null
-                        ? moveNextTask
-                        : await Task.WhenAny(moveNextTask, timerTask).ConfigureAwait(false);
-
-                    if (completed == moveNextTask)
-                    {
-                        var hasNext = await moveNextTask.ConfigureAwait(false);
-                        moveNextTask = null;
-                        if (!hasNext)
-                        {
-                            ended = true;
-                        }
-                        else
-                        {
-                            var message = enumerator.Current;
-                            nextItem = new SseItem<object>(message.Payload, eventType: message.EventType);
-                        }
-                    }
-                    else
-                    {
-                        var ticked = await timerTask!.ConfigureAwait(false);
-                        timerTask = null;
-                        if (ticked)
-                        {
-                            nextItem = CreateHeartbeat(timeProvider);
-                        }
-                    }
-                }
-                catch (OperationCanceledException) when (token.IsCancellationRequested)
-                {
-                    ended = true;
-                }
-
-                if (ended)
+                if (step.Ended)
                 {
                     yield break;
                 }
 
-                if (nextItem.HasValue)
+                if (step.Item.HasValue)
                 {
-                    yield return nextItem.Value;
+                    yield return step.Item.Value;
                 }
             }
         }
         finally
         {
-            // Cancel the stream and wait for any in-flight MoveNextAsync to settle before calling
-            // DisposeAsync; disposing an async iterator while MoveNextAsync is still pending throws NotSupportedException.
-            await ownedCts.CancelAsync().ConfigureAwait(false);
-            if (moveNextTask is not null)
+            await DisposeEnumeratorSafelyAsync(enumerator, ownedCts, moveNextTask).ConfigureAwait(false);
+        }
+    }
+
+    private static CancellationTokenSource? CreateLinkedStreamTokenSource(
+        CancellationTokenSource ownedCts,
+        CancellationToken cancellationToken) =>
+        cancellationToken.CanBeCanceled && cancellationToken != ownedCts.Token
+            ? CancellationTokenSource.CreateLinkedTokenSource(ownedCts.Token, cancellationToken)
+            : null;
+
+    private static PeriodicTimer? CreateHeartbeatTimer(
+        TimeSpan? heartbeatInterval,
+        TimeProvider timeProvider) =>
+        heartbeatInterval is { } interval
+        && interval != Timeout.InfiniteTimeSpan
+        && interval > TimeSpan.Zero
+            ? new PeriodicTimer(interval, timeProvider)
+            : null;
+
+    private static async Task<(bool Ended, SseItem<object>? Item, Task<bool>? MoveNextTask, Task<bool>? TimerTask)>
+        ReadNextSseItemAsync(
+            IAsyncEnumerator<UploadProgressStreamMessage> enumerator,
+            PeriodicTimer? timer,
+            TimeProvider timeProvider,
+            Task<bool>? moveNextTask,
+            Task<bool>? timerTask,
+            CancellationToken token)
+    {
+        moveNextTask ??= enumerator.MoveNextAsync().AsTask();
+        if (timer is not null)
+        {
+            timerTask ??= timer.WaitForNextTickAsync(token).AsTask();
+        }
+
+        try
+        {
+            var completed = timerTask is null
+                ? moveNextTask
+                : await Task.WhenAny(moveNextTask, timerTask).ConfigureAwait(false);
+
+            if (completed == moveNextTask)
             {
-                try
-                {
-                    await moveNextTask.ConfigureAwait(false);
-                }
-                catch (OperationCanceledException)
-                {
-                    // Expected while shutting down the SSE stream.
-                }
+                var (ended, item) = await ConsumeMessageAsync(enumerator, moveNextTask).ConfigureAwait(false);
+                return (ended, item, null, timerTask);
             }
 
-            await enumerator.DisposeAsync().ConfigureAwait(false);
+            var heartbeat = await ConsumeHeartbeatAsync(timerTask!, timeProvider).ConfigureAwait(false);
+            return (false, heartbeat, moveNextTask, null);
         }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            return (true, null, moveNextTask, timerTask);
+        }
+    }
+
+    private static async Task<(bool Ended, SseItem<object>? Item)> ConsumeMessageAsync(
+        IAsyncEnumerator<UploadProgressStreamMessage> enumerator,
+        Task<bool> moveNextTask)
+    {
+        if (!await moveNextTask.ConfigureAwait(false))
+        {
+            return (true, null);
+        }
+
+        var message = enumerator.Current;
+        return (false, new SseItem<object>(message.Payload, eventType: message.EventType));
+    }
+
+    private static async Task<SseItem<object>?> ConsumeHeartbeatAsync(
+        Task<bool> timerTask,
+        TimeProvider timeProvider) =>
+        await timerTask.ConfigureAwait(false)
+            ? CreateHeartbeat(timeProvider)
+            : null;
+
+    private static async ValueTask DisposeEnumeratorSafelyAsync(
+        IAsyncEnumerator<UploadProgressStreamMessage> enumerator,
+        CancellationTokenSource ownedCts,
+        Task<bool>? moveNextTask)
+    {
+        // Cancel the stream and wait for any in-flight MoveNextAsync to settle before calling
+        // DisposeAsync; disposing an async iterator while MoveNextAsync is still pending throws NotSupportedException.
+        await ownedCts.CancelAsync().ConfigureAwait(false);
+        if (moveNextTask is not null)
+        {
+            try
+            {
+                await moveNextTask.ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                // Expected while shutting down the SSE stream.
+            }
+        }
+
+        await enumerator.DisposeAsync().ConfigureAwait(false);
     }
 
     private static SseItem<object> CreateHeartbeat(TimeProvider timeProvider) =>

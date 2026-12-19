@@ -220,7 +220,7 @@ describe('upload-client', () => {
         () => undefined,
         controller.signal,
       );
-      expect(syncResult.files.length).toBe(1);
+      expect(syncResult.files).toHaveLength(1);
 
       const transport = {
         async connect(

@@ -17,6 +17,17 @@ public static class FileTransferServiceCollectionExtensions
         return new FileTransferBuilder(services, registry);
     }
 
+    /// <summary>Configures named staging directories, validation pipelines, upload sources, and storage targets via a fluent builder.</summary>
+    public static IServiceCollection AddFileTransfer(
+        this IServiceCollection services,
+        Action<IFileTransferBuilder> configure)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        ArgumentNullException.ThrowIfNull(configure);
+        configure(services.AddFileTransfer());
+        return services;
+    }
+
     /// <summary>Registers a pluggable <see cref="IUploadProgressTransport"/> resolved by type.</summary>
     public static IServiceCollection AddUploadProgressTransport<TTransport>(this IServiceCollection services)
         where TTransport : class, IUploadProgressTransport
@@ -58,17 +69,6 @@ public static class FileTransferServiceCollectionExtensions
         ArgumentNullException.ThrowIfNull(builder);
         builder.Services.AddUploadProgressTransport(factory);
         return builder;
-    }
-
-    /// <summary>Configures named staging directories, validation pipelines, upload sources, and storage targets via a fluent builder.</summary>
-    public static IServiceCollection AddFileTransfer(
-        this IServiceCollection services,
-        Action<IFileTransferBuilder> configure)
-    {
-        ArgumentNullException.ThrowIfNull(services);
-        ArgumentNullException.ThrowIfNull(configure);
-        configure(services.AddFileTransfer());
-        return services;
     }
 
     /// <summary>Registers local disk as a named upload-only target (<see cref="IUploadStorage"/>).</summary>
