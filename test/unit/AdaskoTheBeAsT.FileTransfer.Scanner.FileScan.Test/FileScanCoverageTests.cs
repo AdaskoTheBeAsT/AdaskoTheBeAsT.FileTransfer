@@ -29,7 +29,7 @@ public sealed class FileScanCoverageTests : IDisposable
     {
         var mockClient = new Mock<IFileScanScannerClient>(MockBehavior.Strict).Object;
         var stubEngine = new StubScanEngine();
-        var mimeMock = new Mock<IUploadMimeDetector>(MockBehavior.Loose).Object;
+        var mimeMock = new Mock<IUploadMimeDetector>(MockBehavior.Strict).Object;
 
         var services = new ServiceCollection();
         services.AddSingleton(mockClient);

@@ -44,8 +44,8 @@ public sealed class AsyncScanCoverageTests
 
         var services = new ServiceCollection();
         services.AddLogging();
-        services.AddSingleton(new Mock<IMessagePublisher>(MockBehavior.Loose).Object);
-        services.AddSingleton(new Mock<IMessageSource>(MockBehavior.Loose).Object);
+        services.AddSingleton(new Mock<IMessagePublisher>(MockBehavior.Strict).Object);
+        services.AddSingleton(new Mock<IMessageSource>(MockBehavior.Strict).Object);
 
         services.AddFileTransfer(ft => ft
             .AddMessagingAsyncScanDispatcher(o => o.ScanJobPublisherName = "jobs-pub")
@@ -68,11 +68,13 @@ public sealed class AsyncScanCoverageTests
     public async Task FileScanVerdictProcessorCoversGuardsIgnoredStatesTerminalVerdictsAndScannerProgressAsync()
     {
         var ct = TestContext.Current.CancellationToken;
-        var scopeFactory = new Mock<IUploadExecutionScopeFactory>(MockBehavior.Loose);
-        var scopeMock = new Mock<IUploadExecutionScope>(MockBehavior.Loose);
+        var scopeFactory = new Mock<IUploadExecutionScopeFactory>(MockBehavior.Strict);
+        var scopeMock = new Mock<IUploadExecutionScope>(MockBehavior.Strict);
+        scopeMock.Setup(s => s.GetUploadStorageOrDefault(It.IsAny<string>())).Returns((IUploadStorage?)null);
+        scopeMock.Setup(s => s.Dispose());
         scopeFactory.Setup(f => f.CreateScope()).Returns(scopeMock.Object);
         var store = new InMemoryUploadJobStore();
-        var promo = new Mock<IUploadPromotionService>(MockBehavior.Loose);
+        var promo = new Mock<IUploadPromotionService>(MockBehavior.Strict);
 
         Action nullScope = () => _ = new FileScanVerdictProcessor(null!, store, promo.Object);
         nullScope.Should().ThrowExactly<ArgumentNullException>();
@@ -235,8 +237,10 @@ public sealed class AsyncScanCoverageTests
     public async Task StorageEventDirectUploadHandlerCoversValidationMultiFileMatchingBusyAndOversizedAsync()
     {
         var ct = TestContext.Current.CancellationToken;
-        var scopeFactory = new Mock<IUploadExecutionScopeFactory>(MockBehavior.Loose);
-        var scope = new Mock<IUploadExecutionScope>(MockBehavior.Loose);
+        var scopeFactory = new Mock<IUploadExecutionScopeFactory>(MockBehavior.Strict);
+        var scope = new Mock<IUploadExecutionScope>(MockBehavior.Strict);
+        scope.Setup(s => s.GetUploadStorageOrDefault(It.IsAny<string>())).Returns((IUploadStorage?)null);
+        scope.Setup(s => s.Dispose());
         scopeFactory.Setup(f => f.CreateScope()).Returns(scope.Object);
         var store = new InMemoryUploadJobStore();
         var selector = new Mock<IUploadJobDispatcherSelector>(MockBehavior.Strict);
@@ -346,7 +350,7 @@ public sealed class AsyncScanCoverageTests
         await resolverEventPub.PublishAsync(domainEvent, ct);
         published.Should().HaveCount(2);
 
-        var processorMock = new Mock<IFileScanVerdictProcessor>(MockBehavior.Loose);
+        var processorMock = new Mock<IFileScanVerdictProcessor>(MockBehavior.Strict);
         Action nullProc = () => _ = new FileScanVerdictConsumerWorker(null!);
         nullProc.Should().ThrowExactly<ArgumentNullException>();
         using var verdictWorkerNoSrc = new FileScanVerdictConsumerWorker(processorMock.Object);
@@ -360,7 +364,7 @@ public sealed class AsyncScanCoverageTests
         };
         await startVerdictWorker.Should().ThrowExactlyAsync<InvalidOperationException>();
 
-        var handlerMock = new Mock<IStorageEventDirectUploadHandler>(MockBehavior.Loose);
+        var handlerMock = new Mock<IStorageEventDirectUploadHandler>(MockBehavior.Strict);
         Action nullHandler = () => _ = new StorageEventDirectUploadConsumerWorker(null!);
         nullHandler.Should().ThrowExactly<ArgumentNullException>();
         using var storageWorkerNoSrc = new StorageEventDirectUploadConsumerWorker(handlerMock.Object);

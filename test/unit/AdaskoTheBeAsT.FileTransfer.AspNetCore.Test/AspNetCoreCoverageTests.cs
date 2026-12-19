@@ -264,7 +264,7 @@ public sealed class AspNetCoreCoverageTests : IDisposable
         ReadSyncChunk(stream, "0123");
 
         var asyncBuf = new byte[6];
-        var readAsync = await stream.ReadAsync(asyncBuf, 0, 6, ct);
+        var readAsync = await stream.ReadAsync(asyncBuf.AsMemory(), ct);
         readAsync.Should().Be(6);
         Encoding.UTF8.GetString(asyncBuf).Should().Be("456789");
     }
@@ -418,8 +418,8 @@ public sealed class AspNetCoreCoverageTests : IDisposable
         await fullProgress.ReportScannerAsync(new UploadScannerProgress(1, "s1", UploadScannerStatus.Completed, ScanVerdict.Clean), ct);
         await fullProgress.ReportStorageTargetAsync(new UploadStorageTargetProgress(1, "t1", UploadStorageTargetStatus.Completed), ct);
 
-        fullSink.Scanners.Should().HaveCount(1);
-        fullSink.StorageTargets.Should().HaveCount(1);
+        fullSink.Scanners.Should().ContainSingle();
+        fullSink.StorageTargets.Should().ContainSingle();
 
         var minimalSink = new MinimalProgressSink();
         var minimalProgress = new UploadRequestProgress(minimalSink, contentLength: null);
@@ -502,7 +502,7 @@ public sealed class AspNetCoreCoverageTests : IDisposable
                 new UploadExecutionOptions { SourceName = "noop", TargetName = "t" },
                 progress: null,
                 cancellationToken: ct);
-            res.Files.Should().HaveCount(1);
+            res.Files.Should().ContainSingle();
         }
 
         // Branch 2 & 3: notifier registered, missing user claim, then missing X-Upload-Id header.
@@ -520,14 +520,14 @@ public sealed class AspNetCoreCoverageTests : IDisposable
                 noUserCtx,
                 new UploadExecutionOptions { SourceName = "noop", TargetName = "t" },
                 progress: null,
-                cancellationToken: ct)).Files.Should().HaveCount(1);
+                cancellationToken: ct)).Files.Should().ContainSingle();
 
             var noHeaderCtx = CreateAuthenticatedContext(sp, "alice");
             (await exec.ExecuteAsync(
                 noHeaderCtx,
                 new UploadExecutionOptions { SourceName = "noop", TargetName = "t" },
                 progress: null,
-                cancellationToken: ct)).Files.Should().HaveCount(1);
+                cancellationToken: ct)).Files.Should().ContainSingle();
         }
     }
 
@@ -638,7 +638,7 @@ public sealed class AspNetCoreCoverageTests : IDisposable
 
     private static IUploadStorage CreateUploadStorageMock()
     {
-        var storage = new Mock<IUploadStorage>(MockBehavior.Loose);
+        var storage = new Mock<IUploadStorage>(MockBehavior.Strict);
         storage.Setup(s => s.StoreAsync(
                 It.IsAny<ValidatedUpload>(),
                 It.IsAny<Stream>(),
@@ -649,15 +649,23 @@ public sealed class AspNetCoreCoverageTests : IDisposable
                 Stream _,
                 IProgress<long>? _,
                 CancellationToken _) => Task.FromResult(new StorageReceipt(upload.Key)));
+        storage.Setup(s => s.StoreAsync(
+                It.IsAny<ValidatedUpload>(),
+                It.IsAny<Stream>(),
+                It.IsAny<CancellationToken>()))
+            .Returns((
+                ValidatedUpload upload,
+                Stream _,
+                CancellationToken _) => Task.FromResult(new StorageReceipt(upload.Key)));
         return storage.Object;
     }
 
     private static IDownloadStorage CreateDownloadStorageMock() =>
-        new Mock<IDownloadStorage>(MockBehavior.Loose).Object;
+        new Mock<IDownloadStorage>(MockBehavior.Strict).Object;
 
     private void ConfigureMinimalPipeline(IFileTransferBuilder builder)
     {
-        var scanMock = new Mock<IUploadScanner>(MockBehavior.Loose);
+        var scanMock = new Mock<IUploadScanner>(MockBehavior.Strict);
         scanMock.SetupGet(s => s.MaximumFileBytes).Returns(1024L * 1024L);
         scanMock.Setup(s => s.ScanAsync(It.IsAny<Stream>(), It.IsAny<long>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(ScanVerdict.Clean);

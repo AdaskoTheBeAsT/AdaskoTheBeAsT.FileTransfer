@@ -21,7 +21,7 @@ public sealed class ManagedCodeMimeTypesServiceCollectionExtensionsTests : IDisp
     [Fact]
     public void AllUseAddAndKeyedOverloadsRegisterDetectorsAndRejectNullFactoryResults()
     {
-        var scanMock = new Mock<IUploadScanner>(MockBehavior.Loose);
+        var scanMock = new Mock<IUploadScanner>(MockBehavior.Strict);
         scanMock.SetupGet(s => s.MaximumFileBytes).Returns(1024L * 1024L);
 
         var services = new ServiceCollection();

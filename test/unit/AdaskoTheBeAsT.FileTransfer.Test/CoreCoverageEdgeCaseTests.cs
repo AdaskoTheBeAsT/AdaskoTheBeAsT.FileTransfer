@@ -333,7 +333,7 @@ public sealed class CoreCoverageEdgeCaseTests : IDisposable
     public async Task CompositeUploadStorageCoversValidationProgressPoliciesRollbackAndDeleteAsync()
     {
         var ct = TestContext.Current.CancellationToken;
-        var okStorage = new Mock<IUploadStorage>(MockBehavior.Loose);
+        var okStorage = new Mock<IUploadStorage>(MockBehavior.Strict);
         okStorage
             .Setup(s => s.StoreAsync(It.IsAny<ValidatedUpload>(), It.IsAny<Stream>(), It.IsAny<IProgress<long>>(), It.IsAny<CancellationToken>()))
             .Returns((ValidatedUpload _, Stream src, IProgress<long> prog, CancellationToken token) => StoreAndReportAsync(src, prog, token));
@@ -384,7 +384,7 @@ public sealed class CoreCoverageEdgeCaseTests : IDisposable
         badNonQuorumMin.Should().ThrowExactly<ArgumentOutOfRangeException>();
 
         // Sequential PrimaryRequired where primary is second target, secondary fails, OnTargetFailure throws, and dual progress is used.
-        var failStorage = new Mock<IUploadStorage>(MockBehavior.Loose);
+        var failStorage = new Mock<IUploadStorage>(MockBehavior.Strict);
         failStorage
             .Setup(s => s.StoreAsync(It.IsAny<ValidatedUpload>(), It.IsAny<Stream>(), It.IsAny<IProgress<long>>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new IOException("secondary disk full"));
@@ -441,11 +441,11 @@ public sealed class CoreCoverageEdgeCaseTests : IDisposable
 
         // Parallel PrimaryRequired: primary fails and cancels slow sibling.
         var slowStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var slowStorage = new Mock<IUploadStorage>(MockBehavior.Loose);
+        var slowStorage = new Mock<IUploadStorage>(MockBehavior.Strict);
         slowStorage
             .Setup(s => s.StoreAsync(It.IsAny<ValidatedUpload>(), It.IsAny<Stream>(), It.IsAny<CancellationToken>()))
             .Returns((ValidatedUpload _, Stream _, CancellationToken token) => DelayStoreAsync(slowStarted, token));
-        var failingPrimary = new Mock<IUploadStorage>(MockBehavior.Loose);
+        var failingPrimary = new Mock<IUploadStorage>(MockBehavior.Strict);
         failingPrimary
             .Setup(s => s.StoreAsync(It.IsAny<ValidatedUpload>(), It.IsAny<Stream>(), It.IsAny<CancellationToken>()))
             .Returns((ValidatedUpload _, Stream _, CancellationToken token) => WaitAndFailStoreAsync(slowStarted, token));
@@ -509,7 +509,7 @@ public sealed class CoreCoverageEdgeCaseTests : IDisposable
             ReadSyncPrefix(view, "0123");
 
             view.Position = 4;
-            (await view.ReadAsync(buf, 0, 4, token)).Should().Be(4);
+            (await view.ReadAsync(buf.AsMemory(), token)).Should().Be(4);
             Encoding.UTF8.GetString(buf).Should().Be("4567");
 
             view.Seek(2, SeekOrigin.Current).Should().Be(10);
@@ -659,7 +659,7 @@ public sealed class CoreCoverageEdgeCaseTests : IDisposable
         var scanner = new StubNamedDetailedScanner(
             "s",
             (_, len, _) => Task.FromResult(new UploadScanResult(ScanVerdict.Clean, "s", len)));
-        var storage = new Mock<IUploadStorage>(MockBehavior.Loose);
+        var storage = new Mock<IUploadStorage>(MockBehavior.Strict);
         storage
             .Setup(s => s.StoreAsync(It.IsAny<ValidatedUpload>(), It.IsAny<Stream>(), It.IsAny<IProgress<long>>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new StorageReceipt("stored-1"));
@@ -696,7 +696,7 @@ public sealed class CoreCoverageEdgeCaseTests : IDisposable
 
                 WriteSyncPartsAndFlush(stream, "ab", "cd");
                 var part3 = Encoding.UTF8.GetBytes("ef");
-                await stream.WriteAsync(part3, 0, part3.Length, token);
+                await stream.WriteAsync(part3.AsMemory(), token);
                 FlushSync(stream);
                 await stream.FlushAsync(token);
                 stream.Length.Should().Be(6);
@@ -836,7 +836,7 @@ public sealed class CoreCoverageEdgeCaseTests : IDisposable
 
     private static void FlushSync(Stream stream) => stream.Flush();
 
-    private static void DisposeSync(IDisposable disposable) => disposable.Dispose();
+    private static void DisposeSync(Stream stream) => stream.Dispose();
 
     [Fact]
     public void ServerSideCopyPromotionStrategyChecksModeAndStoreName()
