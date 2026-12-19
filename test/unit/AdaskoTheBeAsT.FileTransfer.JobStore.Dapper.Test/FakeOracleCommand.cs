@@ -3,7 +3,7 @@ using System.Diagnostics.CodeAnalysis;
 
 namespace AdaskoTheBeAsT.FileTransfer.JobStore.Dapper.Test;
 
-internal sealed class FakeOracleCommand : IDbCommand
+internal sealed class FakeOracleCommand(Func<IDbDataParameter>? parameterFactory = null) : IDbCommand
 {
     public bool BindByName { get; set; }
 
@@ -26,7 +26,7 @@ internal sealed class FakeOracleCommand : IDbCommand
     {
     }
 
-    public IDbDataParameter CreateParameter() => new FakeOracleParameter();
+    public IDbDataParameter CreateParameter() => parameterFactory?.Invoke() ?? new FakeOracleParameter();
 
     public void Dispose()
     {

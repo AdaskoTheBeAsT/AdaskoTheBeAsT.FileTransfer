@@ -140,11 +140,6 @@ public static class UploadMimeExtensionMap
         }
 
         var span = extension.AsSpan().Trim();
-        if (span.Length == 0)
-        {
-            return null;
-        }
-
         if (span[0] == '.')
         {
             span = span[1..];
