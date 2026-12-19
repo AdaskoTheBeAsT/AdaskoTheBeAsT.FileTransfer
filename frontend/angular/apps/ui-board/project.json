@@ -1,0 +1,149 @@
+{
+  "name": "ui-board",
+  "$schema": "../../node_modules/nx/schemas/project-schema.json",
+  "projectType": "application",
+  "prefix": "app",
+  "sourceRoot": "apps/ui-board/src",
+  "tags": [
+    "scope:app",
+    "type:app"
+  ],
+  "targets": {
+    "build": {
+      "executor": "@nx/angular:application",
+      "outputs": [
+        "{options.outputPath}"
+      ],
+      "defaultConfiguration": "production",
+      "options": {
+        "plugins": [
+          {
+            "path": "@adaskothebeast/esbuild-compressor",
+            "options": {
+              "extensions": [
+                ".js"
+              ],
+              "skipFilesPattern": "env-config.*\\.js$",
+              "gzipOptions": {
+                "level": 9
+              },
+              "brotliOptions": {
+                "params": {
+                  "BROTLI_PARAM_QUALITY": 11
+                }
+              },
+              "zstd": true,
+              "zstdOptions": {
+                "params": {
+                  "ZSTD_c_compressionLevel": 19
+                }
+              }
+            }
+          }
+        ],
+        "browser": "apps/ui-board/src/main.ts",
+        "outputPath": "dist/apps/ui-board",
+        "index": "apps/ui-board/src/index.html",
+        "polyfills": [
+          "zone.js"
+        ],
+        "tsConfig": "apps/ui-board/tsconfig.app.json",
+        "inlineStyleLanguage": "scss",
+        "assets": [
+          {
+            "glob": "**/*",
+            "input": "apps/ui-board/public"
+          }
+        ],
+        "styles": [
+          "libs/file-transfer-angular/src/lib/core/styles.css",
+          "apps/ui-board/src/styles.scss"
+        ],
+        "scripts": [
+          {
+            "input": "apps/ui-board/src/config.js",
+            "bundleName": "env-config",
+            "inject": true
+          }
+        ]
+      },
+      "configurations": {
+        "production": {
+          "budgets": [
+            {
+              "type": "initial",
+              "maximumWarning": "500kb",
+              "maximumError": "1mb"
+            },
+            {
+              "type": "anyComponentStyle",
+              "maximumWarning": "2kb",
+              "maximumError": "4kb"
+            }
+          ],
+          "outputHashing": "all"
+        },
+        "development": {
+          "optimization": false,
+          "extractLicenses": false,
+          "sourceMap": true
+        }
+      }
+    },
+    "compress": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "dependsOn": [
+        "build"
+      ],
+      "options": {
+        "command": "esbuild-compressor --config tools/ui-compression.config.cjs --directory dist/apps/ui-board/browser"
+      }
+    },
+    "serve": {
+      "executor": "@nx/angular:dev-server",
+      "defaultConfiguration": "development",
+      "options": {
+        "port": 4203,
+        "proxyConfig": "proxy.conf.json"
+      },
+      "configurations": {
+        "production": {
+          "buildTarget": "ui-board:build:production"
+        },
+        "development": {
+          "buildTarget": "ui-board:build:development"
+        }
+      }
+    },
+    "test": {
+      "outputs": [
+        "{workspaceRoot}/.reports/apps/ui-board/coverage"
+      ],
+      "options": {
+        "passWithNoTests": true
+      },
+      "configurations": {
+        "ci": {
+          "ci": true,
+          "coverage": true
+        }
+      }
+    },
+    "serve-static": {
+      "executor": "@nx/web:file-server",
+      "options": {
+        "buildTarget": "ui-board:build",
+        "port": 4203,
+        "staticFilePath": "dist/apps/ui-board/browser",
+        "spa": true
+      },
+      "readyWhen": {
+        "signal": true
+      },
+      "dependsOn": [
+        "build"
+      ]
+    }
+  }
+}

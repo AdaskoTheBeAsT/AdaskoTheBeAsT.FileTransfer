@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Description>Authenticated user-scoped SignalR real-time upload notification transport for AdaskoTheBeAsT.FileTransfer.</Description>
+    <PackageTags>FileTransfer;Uploads;Notification;SignalR;Progress;AspNetCore</PackageTags>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="../AdaskoTheBeAsT.FileTransfer.DependencyInjection/AdaskoTheBeAsT.FileTransfer.DependencyInjection.csproj" />
+    <ProjectReference Include="../AdaskoTheBeAsT.FileTransfer/AdaskoTheBeAsT.FileTransfer.csproj" />
+  </ItemGroup>
+</Project>

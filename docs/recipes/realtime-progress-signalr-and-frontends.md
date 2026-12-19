@@ -1,84 +1,125 @@
-# 📡 Recipe: Real-Time Progress with SignalR, Angular & React
+# 📡 Recipe: Real-Time Progress with SSE, SignalR, Angular & React
 
-> **TL;DR:** Stream live upload stages (`Receiving`, `CheckingMime`, `Scanning`, `Storing`, `Completed` / `Rejected`), **per-store + aggregated-average multi-storage progress**, and ready-made Angular & React upload components!
+> **TL;DR:** Stream live upload stages (`Receiving`, `CheckingMime`, `PendingScan`, `Scanning`, `Promoting`, `Storing`, `Completed` / `Rejected`), **per-file and per-store + aggregated-average multi-storage progress** over **Server-Sent Events (`Notification.Sse`)**, **SignalR (`Notification.SignalR`)**, or **both simultaneously** — with identical JSON payloads and drop-in Angular & React components!
 
 ## 🎯 When to use this recipe
 
-- ✅ You want rich upload progress bars showing network upload %, MIME/malware inspection steps, and backend storage transfer %.
+- ✅ You want live upload progress bars showing network upload %, MIME/malware inspection steps, async scan stages, and backend storage transfer %.
+- ✅ You want zero-dependency native Server-Sent Events (`TypedResults.ServerSentEvents`) without pulling SignalR into your server or frontend bundle.
+- ✅ You use SignalR (or run SSE + SignalR together) with identical single-object JSON event payloads.
 - ✅ You use `CompositeUploadStorage` and want to display **individual progress per storage target** alongside the **overall average**.
-- ✅ You want drop-in Angular or React upload controls from this repository's `frontend/` Nx workspace.
 
-## 🔄 SignalR Events You Can Subscribe To
+## 📦 Choose Your Notification Package(s) (v2.0.0)
 
-Connect to `/hubs/uploads` using the **same authenticated user (`ClaimTypes.NameIdentifier`)** as the HTTP upload request, and filter messages by the UUID sent in `X-Upload-Id`:
+`AdaskoTheBeAsT.FileTransfer.AspNetCore` does **not** ship or register SignalR or SSE implicitly. Pick any combination:
 
-| SignalR Event | Arguments | When to use |
-| --- | --- | --- |
-| **`UploadProgressDetailed`** | `(operationId, stage, fileNumber, bytes, totalBytes, percentage)` | Primary event for batch/file progress bars (`percentage` is whole `0..100` or `null`) |
-| **`UploadProgress`** | `(operationId, stage, fileNumber, bytes, totalBytes)` | Backwards-compatible 5-arg event (subscribe to only one of these two!) |
-| **`UploadStorageTargetProgress`** | `(payload)` — `{ operationId, fileNumber, targetName, status, bytes, totalBytes, percentage, aggregatedAverageBytes, aggregatedAveragePercentage, error }` | Multi-storage fan-out: live **per-store progress + aggregated average** across all targets! |
+```powershell
+# Option 1: Server-Sent Events only (zero SignalR server/client dependencies)
+dotnet add package AdaskoTheBeAsT.FileTransfer.Notification.Sse --version 2.0.0
 
-## 🧑‍💻 JavaScript / TypeScript Client (Single + Multi-Storage Progress)
+# Option 2: SignalR only (WebSockets / long-polling / Redis or Azure SignalR backplanes)
+dotnet add package AdaskoTheBeAsT.FileTransfer.Notification.SignalR --version 2.0.0
 
-```javascript
-import { HubConnectionBuilder } from "@microsoft/signalr";
-
-export async function uploadWithLiveProgress(file, getAccessToken, handlers) {
-    const operationId = crypto.randomUUID();
-    const hub = new HubConnectionBuilder()
-        .withUrl("/hubs/uploads", { accessTokenFactory: getAccessToken })
-        .build();
-
-    // Overall pipeline stages & aggregated storage %
-    hub.on("UploadProgressDetailed", (id, stage, fileNumber, bytes, totalBytes, percentage) => {
-        if (id === operationId) {
-            handlers.onStage({ stage, fileNumber, bytes, totalBytes, percentage });
-        }
-    });
-
-    // Per-store + aggregated-average progress when uploading to a composite target
-    hub.on("UploadStorageTargetProgress", (evt) => {
-        if (evt.operationId === operationId) {
-            handlers.onStorageTarget?.({
-                targetName: evt.targetName,
-                status: evt.status, // "InProgress" | "Completed" | "Failed"
-                percentage: evt.percentage,
-                aggregatedAveragePercentage: evt.aggregatedAveragePercentage,
-                error: evt.error,
-            });
-        }
-    });
-
-    await hub.start();
-    try {
-        const body = new FormData();
-        // Send __uploadFileSizes first + X-Upload-Manifest: 1 for exact file-byte reception progress!
-        body.append("__uploadFileSizes", JSON.stringify([file.size]));
-        body.append("files", file);
-
-        const response = await fetch("/uploads/stream", {
-            method: "POST",
-            headers: {
-                Authorization: `Bearer ${await getAccessToken()}`,
-                "X-Upload-Id": operationId,
-                "X-Upload-Manifest": "1",
-            },
-            body,
-        });
-
-        if (!response.ok) {
-            throw new Error(`Upload rejected: HTTP ${response.status}`);
-        }
-        return await response.json();
-    } finally {
-        await hub.stop();
-    }
-}
+# Option 3: Install both for simultaneous fan-out (or neither for polling-only / gRPC streaming)
 ```
 
-## 🔐 Securing JWT Auth on the SignalR Hub
+Register and map whichever transport(s) you installed:
 
-Browser WebSockets pass JWTs via `?access_token=...`. Restrict query-string token reading **strictly to your hub path**, require HTTPS, and exclude query strings from access logs:
+```csharp
+using AdaskoTheBeAsT.FileTransfer.Notification.SignalR;
+using AdaskoTheBeAsT.FileTransfer.Notification.Sse;
+
+builder.Services.AddFileTransfer(ft => ft
+    .AddAspNetCoreEndpoints()
+    .AddSseUploadNotifications()      // Registers SseUploadProgressTransport + InMemoryUploadProgressStreamBroker
+    .AddSignalRUploadNotifications()  // Registers SignalR + SignalRUploadProgressTransport
+    /* ... staging, sources, pipelines, targets ... */);
+
+app.MapSseUploadNotifications("/events/uploads", "write-uploads")
+    .DisableRequestTimeout();
+
+app.MapSignalRUploadNotifications("/hubs/uploads")
+    .DisableRequestTimeout();
+```
+
+## 🔄 Unified Wire Events (Identical on SSE & SignalR)
+
+Connect using the **same authenticated user (`ClaimTypes.NameIdentifier`)** as the HTTP upload request, and correlate events by the UUID sent in `X-Upload-Id` (and optionally `?operationId={guid}` on `/events/uploads`):
+
+| Event Name | Single JSON Object Payload | When to use |
+| --- | --- | --- |
+| **`UploadProgress`** | `{ operationId, stage, fileNumber, bytes, totalBytes, percentage }` | Batch-level stage & percentage progress bar (`percentage` is whole `0..100` or `null`) |
+| **`UploadFileProgress`** | `{ operationId, fileNumber, stage, status, bytes, totalBytes, percentage }` | Per-file stage start, transfer progress, and completion (`InProgress` / `Completed`) |
+| **`UploadStorageTargetProgress`** | `{ operationId, fileNumber, targetName, status, bytes, totalBytes, percentage, aggregatedAverageBytes, aggregatedAveragePercentage, error }` | Multi-storage fan-out: live **per-store progress + aggregated average** across all targets |
+| **`Heartbeat`** *(SSE only)* | `{ timestampUtc }` | Immediate + periodic keepalive frames preventing proxy idle timeouts |
+
+## 🧑‍💻 JavaScript / TypeScript Client (`@adaskothebeast/upload-client`)
+
+### Zero-dependency SSE (default)
+
+```ts
+import { createSseProgressTransport, upload } from "@adaskothebeast/upload-client";
+
+// Cookie authentication uses native EventSource({ withCredentials: true }).
+// Supplying accessToken switches to fetch() SSE streaming with Authorization: Bearer ...
+// so JWT tokens never enter URL query strings.
+const progress = createSseProgressTransport("/events/uploads", getAccessToken);
+
+const result = await upload(
+  { endpoint: "/uploads/stream", progress, accessToken: getAccessToken },
+  "multipart",
+  files,
+  stage => console.log("Batch:", stage),
+  abortController.signal,
+  file => console.log("File:", file),
+  target => console.log("Storage target:", target),
+);
+```
+
+### Opt-in SignalR (`@adaskothebeast/upload-client/signalr`)
+
+Install `@microsoft/signalr` only if you use the SignalR subpath:
+
+```ts
+import { upload } from "@adaskothebeast/upload-client";
+import { createSignalRProgressTransport } from "@adaskothebeast/upload-client/signalr";
+
+const progress = createSignalRProgressTransport("/hubs/uploads", getAccessToken);
+
+const result = await upload(
+  { endpoint: "/uploads/stream", progress, accessToken: getAccessToken },
+  "multipart",
+  files,
+  stage => console.log("Batch:", stage),
+  abortController.signal,
+  file => console.log("File:", file),
+  target => console.log("Storage target:", target),
+);
+```
+
+### No push transport (HTTP / polling only)
+
+Omit `progress` completely when using synchronous uploads without live UI bars or Mode 2A/2B/3 polling via `pollUploadStatus(...)`:
+
+```ts
+import { upload } from "@adaskothebeast/upload-client";
+
+const result = await upload(
+  { endpoint: "/uploads/stream", accessToken: getAccessToken },
+  "multipart",
+  files,
+  () => {},
+  abortController.signal,
+);
+```
+
+## 🔐 Security & Operational Guardrails
+
+- **User-scoped IDOR defense:** Both SignalR (`Clients.User(userId)`) and SSE (`InMemoryUploadProgressStreamBroker` keyed strictly by `ClaimTypes.NameIdentifier`) ensure User B can never observe User A's events even when supplying User A's `operationId`.
+- **Auth expiration:** `MapSignalRUploadNotifications` sets `CloseOnAuthenticationExpiration = true`. `MapSseUploadNotifications` enforces `MaxConnectionDuration` (default `1h`) and cancels the SSE stream when the authenticated ticket's `ExpiresUtc` elapses.
+- **SSE connection caps & backpressure:** `SseUploadNotificationOptions` enforces `MaxConnectionsPerUser` (default `8`), `MaxTotalConnections` (default `4096`, returning `429 Too Many Requests`), and bounded `DropOldest` per-connection channels (`ChannelCapacity = 128`).
+- **Reverse proxies & HTTP/2:** Apply `.DisableRequestTimeout()` on both `/events/uploads` and `/hubs/uploads`. `MapSseUploadNotifications` sets `X-Accel-Buffering: no` and sends periodic `Heartbeat` frames. Prefer **HTTP/2 or HTTP/3** for SSE so browsers are not constrained by HTTP/1.1's ~6 concurrent connections per origin.
+- **JWT tokens:** For SSE with Bearer auth, `createSseProgressTransport` sends `Authorization: Bearer <token>` over `fetch()` streaming (never in query strings). For SignalR browser WebSockets, restrict `?access_token=` parsing strictly to `/hubs/uploads` over HTTPS and exclude query strings from access logs:
 
 ```csharp
 options.Events = new JwtBearerEvents
@@ -96,28 +137,28 @@ options.Events = new JwtBearerEvents
 };
 ```
 
-## 🎨 Running the Angular & React Nx Demos
+## 🎨 Running the Angular, React & Vue Nx Demos
 
-This repository ships ready-made UI packages (`@adaskothebeast/upload-client`, `@adaskothebeast/angular/upload`, `@adaskothebeast/react/upload`) and two full demos in `frontend/`:
+This repository ships three standalone Nx 24.1 + Yarn 4.19.0 workspaces under `frontend/angular`, `frontend/react`, and `frontend/vue`. Each workspace provides a publishable library (`@adaskothebeast/file-transfer-angular`, `@adaskothebeast/file-transfer-react`, or `@adaskothebeast/file-transfer-vue`) containing the upload client, SSE/SignalR transports, live snapshot adapter, upload controls (`BufferedUpload`, `MultipartUpload`, `AsyncUpload`, `HybridUpload`), and 8 visual layouts, plus 8 standalone `ui-*` apps (`ui-list`, `ui-matrix`, `ui-cards`, `ui-board`, `ui-split`, `ui-inbox`, `ui-swipe`, `ui-activity`) with a live **SSE / SignalR / None** transport toggle:
 
 1. Start the sample API + ClamAV + YARA-X stack:
    ```powershell
    docker compose up --build
    ```
-2. Start the Angular (`http://127.0.0.1:4200`) and/or React (`http://127.0.0.1:4201`) demo (Node.js 24.15+):
+2. Start any layout app in Angular (`4200`–`4207`), React (`4210`–`4217`), or Vue (`4220`–`4227`) with Node.js 24.15+:
    ```powershell
-   cd frontend
-   npm ci
-   npm run start:angular
-   # In a second terminal:
-   npm run start:react
+   cd frontend/angular   # or frontend/react or frontend/vue
+   yarn install
+   yarn start:list       # or start:matrix, start:cards, start:board, start:split, start:inbox, start:swipe, start:activity
    ```
 
-In your own app, import `BufferedUpload`, `MultipartUpload`, `AsyncUpload`, or `HybridUpload` from `@adaskothebeast/angular/upload` or `@adaskothebeast/react/upload` and pass your endpoint URL, hub URL, and optional `accessToken` callback.
+In your own app, import `BufferedUpload`, `MultipartUpload`, `AsyncUpload`, `HybridUpload`, or `FileTransferWorkbench` from `@adaskothebeast/file-transfer-angular`, `@adaskothebeast/file-transfer-react`, or `@adaskothebeast/file-transfer-vue` (plus the package's `styles.css`) and pass `endpoint`, optional `progress` (`createSseProgressTransport` or `createSignalRProgressTransport`), and optional `accessToken`.
 
 ## ⚠️ Notes for Production Scale-Out
 
-- SignalR events are **best-effort and never replayed** — always rely on the HTTP response status/body for the authoritative upload outcome.
-- If multiple API replicas sit behind a load balancer, configure SignalR backplane scale-out (Redis or Azure SignalR Service) so progress emitted on instance A reaches a client connected to instance B.
+- Live events over SSE and SignalR are **best-effort and never replayed** — always rely on the HTTP response status/body (`200 OK` / `202 Accepted`) and `GET /uploads/status/{jobId}` for the authoritative upload outcome.
+- For horizontally scaled multi-replica deployments:
+  - **SignalR:** configure a Redis or Azure SignalR Service backplane.
+  - **SSE:** replace `IUploadProgressStreamPublisher` and `IUploadProgressStreamSubscriber` in DI with a distributed pub/sub backplane (e.g., Redis Pub/Sub or `AdaskoTheBeAsT.Messaging.*`).
 
 [⬅️ Cookbook Index](README.md) · [Next: 🧪 Non-Web Hosts, Custom Plugins & Testing ➡️](non-web-hosts-and-testing.md)

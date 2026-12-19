@@ -1,0 +1,31 @@
+{
+  "name": "demo-angular",
+  "projectType": "application",
+  "sourceRoot": "apps/angular",
+  "implicitDependencies": [
+    "upload-angular",
+    "upload-core"
+  ],
+  "targets": {
+    "build": {
+      "executor": "nx:run-commands",
+      "options": {
+        "commands": [
+          "ngc -p apps/angular/tsconfig.json",
+          "vite build --config vite.config.ts --mode angular"
+        ],
+        "parallel": false
+      },
+      "outputs": [
+        "{workspaceRoot}/dist/angular"
+      ]
+    },
+    "serve": {
+      "dependsOn": [
+        "build"
+      ],
+      "continuous": true,
+      "command": "vite preview --config vite.config.ts --mode angular --port 4200"
+    }
+  }
+}

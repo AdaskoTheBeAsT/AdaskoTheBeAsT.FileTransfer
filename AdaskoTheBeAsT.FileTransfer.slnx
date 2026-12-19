@@ -35,6 +35,10 @@
     <Project Path="src/AdaskoTheBeAsT.FileTransfer.Detector.Libmagic/AdaskoTheBeAsT.FileTransfer.Detector.Libmagic.csproj" />
     <Project Path="src/AdaskoTheBeAsT.FileTransfer.Detector.ManagedCodeMimeTypes/AdaskoTheBeAsT.FileTransfer.Detector.ManagedCodeMimeTypes.csproj" />
   </Folder>
+  <Folder Name="/src/Notification/">
+    <Project Path="src/AdaskoTheBeAsT.FileTransfer.Notification.SignalR/AdaskoTheBeAsT.FileTransfer.Notification.SignalR.csproj" />
+    <Project Path="src/AdaskoTheBeAsT.FileTransfer.Notification.Sse/AdaskoTheBeAsT.FileTransfer.Notification.Sse.csproj" />
+  </Folder>
   <Folder Name="/src/Scanner/">
     <Project Path="src/AdaskoTheBeAsT.FileTransfer.Scanner.FileScan/AdaskoTheBeAsT.FileTransfer.Scanner.FileScan.csproj" />
   </Folder>
@@ -63,6 +67,8 @@
     <Project Path="test/unit/AdaskoTheBeAsT.FileTransfer.Detector.FileSignatures.Test/AdaskoTheBeAsT.FileTransfer.Detector.FileSignatures.Test.csproj" />
     <Project Path="test/unit/AdaskoTheBeAsT.FileTransfer.Detector.Libmagic.Test/AdaskoTheBeAsT.FileTransfer.Detector.Libmagic.Test.csproj" />
     <Project Path="test/unit/AdaskoTheBeAsT.FileTransfer.Detector.ManagedCodeMimeTypes.Test/AdaskoTheBeAsT.FileTransfer.Detector.ManagedCodeMimeTypes.Test.csproj" />
+    <Project Path="test/unit/AdaskoTheBeAsT.FileTransfer.Notification.SignalR.Test/AdaskoTheBeAsT.FileTransfer.Notification.SignalR.Test.csproj" />
+    <Project Path="test/unit/AdaskoTheBeAsT.FileTransfer.Notification.Sse.Test/AdaskoTheBeAsT.FileTransfer.Notification.Sse.Test.csproj" />
     <Project Path="test/unit/AdaskoTheBeAsT.FileTransfer.Scanner.FileScan.Test/AdaskoTheBeAsT.FileTransfer.Scanner.FileScan.Test.csproj" />
     <Project Path="test/unit/AdaskoTheBeAsT.FileTransfer.Source.Grpc.Test/AdaskoTheBeAsT.FileTransfer.Source.Grpc.Test.csproj" />
     <Project Path="test/unit/AdaskoTheBeAsT.FileTransfer.Source.HotChocolate.Test/AdaskoTheBeAsT.FileTransfer.Source.HotChocolate.Test.csproj" />

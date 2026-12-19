@@ -25,6 +25,8 @@
     <ProjectReference Include="../../../src/AdaskoTheBeAsT.FileTransfer.AspNetCore/AdaskoTheBeAsT.FileTransfer.AspNetCore.csproj" />
     <ProjectReference Include="../../../src/AdaskoTheBeAsT.FileTransfer.DependencyInjection/AdaskoTheBeAsT.FileTransfer.DependencyInjection.csproj" />
     <ProjectReference Include="../../../src/AdaskoTheBeAsT.FileTransfer.Detector.Libmagic/AdaskoTheBeAsT.FileTransfer.Detector.Libmagic.csproj" />
+    <ProjectReference Include="../../../src/AdaskoTheBeAsT.FileTransfer.Notification.SignalR/AdaskoTheBeAsT.FileTransfer.Notification.SignalR.csproj" />
+    <ProjectReference Include="../../../src/AdaskoTheBeAsT.FileTransfer.Notification.Sse/AdaskoTheBeAsT.FileTransfer.Notification.Sse.csproj" />
     <ProjectReference Include="../../../src/AdaskoTheBeAsT.FileTransfer.Source.Multipart/AdaskoTheBeAsT.FileTransfer.Source.Multipart.csproj" />
   </ItemGroup>
 </Project>

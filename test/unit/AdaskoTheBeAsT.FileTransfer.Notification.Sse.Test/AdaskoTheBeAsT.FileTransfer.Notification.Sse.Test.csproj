@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../../../src/AdaskoTheBeAsT.FileTransfer.AspNetCore/AdaskoTheBeAsT.FileTransfer.AspNetCore.csproj" />
+    <ProjectReference Include="../../../src/AdaskoTheBeAsT.FileTransfer.Notification.Sse/AdaskoTheBeAsT.FileTransfer.Notification.Sse.csproj" />
+  </ItemGroup>
+</Project>

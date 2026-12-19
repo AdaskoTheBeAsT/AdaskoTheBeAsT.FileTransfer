@@ -9,8 +9,10 @@ namespace AdaskoTheBeAsT.FileTransfer.Detector.ManagedCodeMimeTypes;
 /// Identifies MIME types from a bounded stream view using <see cref="MimeHelper.TryGetMimeTypeByContent(Stream, out string)"/>,
 /// with stream-origin isolation and fail-closed handling when content cannot be identified.
 /// </summary>
-public sealed class ManagedCodeMimeTypesUploadMimeDetector : IUploadMimeDetector
+public sealed class ManagedCodeMimeTypesUploadMimeDetector : INamedUploadMimeDetector
 {
+    public const string DefaultDetectorName = "managedcode-mimetypes";
+
     private readonly int _inspectionBytes;
 
     public ManagedCodeMimeTypesUploadMimeDetector()
@@ -27,6 +29,9 @@ public sealed class ManagedCodeMimeTypesUploadMimeDetector : IUploadMimeDetector
             ManagedCodeMimeTypesUploadMimeDetectorOptions.MaximumInspectionBytes);
         _inspectionBytes = options.InspectionBytes;
     }
+
+    /// <inheritdoc />
+    public string DetectorName => DefaultDetectorName;
 
     /// <inheritdoc />
     public async ValueTask<string?> DetectAsync(

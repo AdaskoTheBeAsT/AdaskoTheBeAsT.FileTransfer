@@ -1,0 +1,11 @@
+{
+  "name": "upload-core",
+  "projectType": "library",
+  "sourceRoot": "libs/upload-progress/core/src",
+  "implicitDependencies": [],
+  "targets": {
+    "typecheck": {
+      "command": "tsc -p libs/upload-progress/core/tsconfig.json --noEmit"
+    }
+  }
+}

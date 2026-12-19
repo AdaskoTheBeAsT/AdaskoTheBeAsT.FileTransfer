@@ -1,0 +1,33 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "strict": true,
+    "skipLibCheck": true,
+    "isolatedModules": true,
+    "verbatimModuleSyntax": true,
+    "jsx": "react-jsx",
+    "experimentalDecorators": true,
+    "types": [
+      "vite/client"
+    ],
+    "paths": {
+      "@upload-progress/core": [
+        "./libs/upload-progress/core/src/index.ts"
+      ],
+      "@upload-progress/angular": [
+        "./libs/upload-progress/angular/src/index.ts"
+      ],
+      "@upload-progress/react": [
+        "./libs/upload-progress/react/src/index.ts"
+      ],
+      "@upload-progress/vue": [
+        "./libs/upload-progress/vue/src/index.ts"
+      ]
+    }
+  },
+  "angularCompilerOptions": {
+    "strictTemplates": true
+  }
+}

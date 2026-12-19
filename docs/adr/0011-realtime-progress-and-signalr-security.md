@@ -32,3 +32,10 @@ Uploading large files through staging, MIME verification, multi-engine malware s
 - ✅ Strong tenant/user isolation for live progress streams.
 - ✅ Supports single-store and multi-store UX seamlessly.
 - ⚠️ Multi-instance deployments require a SignalR backplane (Redis or Azure SignalR Service) when hub connections and upload HTTP requests hit different nodes.
+
+## v2.0.0 Update (ADR 0021)
+
+As of v2.0.0 ([ADR 0021](0021-pluggable-notification-transports-signalr-and-sse.md)):
+- SignalR moved out of `AdaskoTheBeAsT.FileTransfer.AspNetCore` into **`AdaskoTheBeAsT.FileTransfer.Notification.SignalR`** (`AddSignalRUploadNotifications` / `MapSignalRUploadNotifications`), joined by **`AdaskoTheBeAsT.FileTransfer.Notification.Sse`** (`AddSseUploadNotifications` / `MapSseUploadNotifications`) with equivalent user-scoped IDOR protection, connection caps (`429`), bounded channels, heartbeats, and auth-expiration cancellation.
+- Producers depend on `IUploadProgressNotifier` (`CompositeUploadProgressNotifier`), fanning out to any registered `IUploadProgressTransport` implementations (0, 1, or N).
+- The legacy 6-arg `UploadProgressDetailed` and 5-arg `UploadProgress` positional RPCs were replaced by a single canonical JSON object payload (`UploadProgressEvent`) under event name `UploadProgress`, matching `UploadFileProgressEvent` (`UploadFileProgress`) and `UploadStorageTargetProgressEvent` (`UploadStorageTargetProgress`) identically across both SignalR and SSE.

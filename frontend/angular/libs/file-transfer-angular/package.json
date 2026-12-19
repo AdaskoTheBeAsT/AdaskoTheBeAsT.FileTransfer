@@ -1,0 +1,37 @@
+{
+  "name": "@adaskothebeast/file-transfer-angular",
+  "version": "0.1.0",
+  "description": "Angular standalone upload controls, SSE/SignalR progress transports, and transfer UI layouts for AdaskoTheBeAsT.FileTransfer.",
+  "license": "MIT",
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/AdaskoTheBeAsT/AdaskoTheBeAsT.FileTransfer.git",
+    "directory": "frontend/angular/libs/file-transfer-angular"
+  },
+  "exports": {
+    "./styles.css": {
+      "default": "./styles.css"
+    }
+  },
+  "sideEffects": false,
+  "peerDependencies": {
+    "@angular/common": ">=22.0.0",
+    "@angular/core": ">=22.0.0",
+    "@microsoft/signalr": ">=10.0.0",
+    "@azure/msal-browser": ">=5.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@microsoft/signalr": {
+      "optional": true
+    },
+    "@azure/msal-browser": {
+      "optional": true
+    }
+  },
+  "dependencies": {
+    "tslib": "^2.9.1"
+  }
+}

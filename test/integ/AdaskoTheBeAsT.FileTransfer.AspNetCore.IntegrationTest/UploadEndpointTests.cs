@@ -5,6 +5,7 @@ using System.Threading.Channels;
 using AdaskoTheBeAsT.FileTransfer.AspNetCore;
 using AdaskoTheBeAsT.FileTransfer.DependencyInjection;
 using AdaskoTheBeAsT.FileTransfer.Detector.Libmagic;
+using AdaskoTheBeAsT.FileTransfer.Notification.SignalR;
 using AdaskoTheBeAsT.FileTransfer.Source.Multipart;
 using AdaskoTheBeAsT.Storage.Abstractions;
 using Microsoft.AspNetCore.Authentication;
@@ -462,6 +463,7 @@ public sealed class UploadEndpointTests : IDisposable
         var builder = CreateTestBuilder();
         builder.Services.AddFileTransfer(ft => ft
             .AddAspNetCoreEndpoints()
+            .AddSignalRUploadNotifications()
             .AddBufferedFormSource("buffered")
             .AddStreamingMultipartSource("streaming")
             .AddDefaultPipeline(p => p
@@ -487,7 +489,7 @@ public sealed class UploadEndpointTests : IDisposable
                 TargetName = "disk",
                 AuthorizationPolicy = "upload",
             });
-        app.MapUploadProgress("/progress");
+        app.MapSignalRUploadNotifications("/progress");
         await app.StartAsync(token);
         return app;
     }
@@ -511,14 +513,9 @@ public sealed class UploadEndpointTests : IDisposable
         var hub = new HubConnectionBuilder().WithUrl(
             new Uri(origin, "progress"),
             options => options.Headers.Add(UserHeader, user)).Build();
-        hub.On<Guid, string, int?, long?, long?>(
-            "UploadProgress",
-            (
-                id,
-                stage,
-                _,
-                _,
-                _) => events.TryWrite((id, stage)));
+        hub.On<UploadProgressEvent>(
+            UploadNotificationEventNames.UploadProgress,
+            e => events.TryWrite((e.OperationId, e.Stage)));
         return hub;
     }
 
@@ -530,16 +527,10 @@ public sealed class UploadEndpointTests : IDisposable
         var hub = new HubConnectionBuilder().WithUrl(
             new Uri(origin, "progress"),
             options => options.Headers.Add(UserHeader, user)).Build();
-        hub.On<Guid, string, int?, long?, long?, int?>(
-            "UploadProgressDetailed",
-            (
-                    id,
-                    stage,
-                    fileNumber,
-                    bytes,
-                    total,
-                    percentage) =>
-                events.TryWrite(new ProgressEvent(id, stage, fileNumber, bytes, total, percentage)));
+        hub.On<UploadProgressEvent>(
+            UploadNotificationEventNames.UploadProgress,
+            e => events.TryWrite(
+                new ProgressEvent(e.OperationId, e.Stage, e.FileNumber, e.Bytes, e.TotalBytes, e.Percentage)));
         return hub;
     }
 

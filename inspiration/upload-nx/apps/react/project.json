@@ -1,0 +1,31 @@
+{
+  "name": "demo-react",
+  "projectType": "application",
+  "sourceRoot": "apps/react",
+  "implicitDependencies": [
+    "upload-react",
+    "upload-core"
+  ],
+  "targets": {
+    "build": {
+      "executor": "nx:run-commands",
+      "options": {
+        "commands": [
+          "tsc -p apps/react/tsconfig.json --noEmit",
+          "vite build --config vite.config.ts --mode react"
+        ],
+        "parallel": false
+      },
+      "outputs": [
+        "{workspaceRoot}/dist/react"
+      ]
+    },
+    "serve": {
+      "dependsOn": [
+        "build"
+      ],
+      "continuous": true,
+      "command": "vite preview --config vite.config.ts --mode react --port 4201"
+    }
+  }
+}

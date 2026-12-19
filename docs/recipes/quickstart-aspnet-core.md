@@ -85,7 +85,9 @@ var limits = new UploadLimits
     MaxFiles = 10,
 };
 
-app.MapUploadProgress("/hubs/uploads");
+// Optional live progress endpoints (install Notification.Sse and/or Notification.SignalR):
+// app.MapSseUploadNotifications("/events/uploads", "write-uploads").DisableRequestTimeout();
+// app.MapSignalRUploadNotifications("/hubs/uploads").DisableRequestTimeout();
 
 app.MapValidatedUpload("/uploads/form", new UploadEndpointOptions
 {

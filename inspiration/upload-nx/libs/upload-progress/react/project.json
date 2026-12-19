@@ -1,0 +1,13 @@
+{
+  "name": "upload-react",
+  "projectType": "library",
+  "sourceRoot": "libs/upload-progress/react/src",
+  "implicitDependencies": [
+    "upload-core"
+  ],
+  "targets": {
+    "typecheck": {
+      "command": "tsc -p libs/upload-progress/react/tsconfig.json --noEmit"
+    }
+  }
+}

@@ -4,7 +4,7 @@
 
 Compose named upload **sources** (`IFormFile`, streaming multipart, native Tus 1.0.0 resumable uploads, gRPC streaming, HotChocolate GraphQL `Upload`, or custom sources), named validation **pipelines** (private staging, single or parallel content-based MIME verification returning MIME type, canonical extension, and extension-match status via `Detector.Libmagic`, `Detector.FileSignatures`, or `Detector.ManagedCodeMimeTypes`, and single or multi-engine malware scanning via `Scanner.FileScan` supporting both in-process `IScanEngine` (ClamAV, YARA-X, YARA-X Remote, Composite) and remote `FileScan.WebApi`), **synchronous, async (Mode 2A/2B), direct-to-cloud (Mode 3), and hybrid upload workflows** with durable multi-pod job persistence (`JobStore.Dapper`) and messaging/webhook verdict pipelines (`AsyncScan`), and split named storage **targets** for both staged uploads (`IUploadStorage`) and zero-buffering streaming downloads (`IDownloadStorage`) across built-in local/mounted disk and all 16 Layer 0 `AdaskoTheBeAsT.Storage.*` providers (Azure Blob, SharePoint, OneDrive, AWS S3/R2/MinIO, SFTP, FTPS/FTP, direct SMB2/SMB3, WebDAV, Azure Files, Google Cloud Storage, Google Drive, Dropbox, Box, JFrog Artifactory, and NuGet v3 feeds), plus sequential or parallel composite multi-storage targets with per-store and aggregated-average progress and optional failover downloads. Every upload flows through the exact same zero-trust staged validation pipeline, and every download streams directly from storage with byte-range, ETag, and HTTP/gRPC security headers.
 
-[🍳 Recipes](docs/recipes/README.md) · [🏛️ ADRs](docs/adr/README.md) · [Architecture](#architecture-at-a-glance) · [Quick start](#quick-start) · [MIME & Scanners](#choose-mime-detectors--malware-scanners) · [Upload sources](#choose-an-upload-source) · [Async & JobStore](#async-scanning-direct-uploads--durable-job-store) · [Storage targets](#choose-a-storage-target) · [Streaming downloads](#streaming-downloads) · [SignalR progress](#follow-progress-with-signalr) · [Deployment](#deployment-checklist) · [Tests](#build-and-test) · [Package map](#package-map)
+[🍳 Recipes](docs/recipes/README.md) · [🏛️ ADRs](docs/adr/README.md) · [Architecture](#architecture-at-a-glance) · [Quick start](#quick-start) · [MIME & Scanners](#choose-mime-detectors--malware-scanners) · [Upload sources](#choose-an-upload-source) · [Async & JobStore](#async-scanning-direct-uploads--durable-job-store) · [Storage targets](#choose-a-storage-target) · [Streaming downloads](#streaming-downloads) · [Live progress (SSE & SignalR)](#follow-live-progress-sse--signalr) · [v2.0 Migration](#upgrading-from-v1x-to-v200) · [Deployment](#deployment-checklist) · [Tests](#build-and-test) · [Package map](#package-map)
 
 ---
 
@@ -16,8 +16,8 @@ Want a focused, copy-pasteable guide for your exact scenario — or the architec
   - **Ingress:** [🚀 ASP.NET Core Quick Start](docs/recipes/quickstart-aspnet-core.md) · [🔁 Tus 1.0.0 Resumable](docs/recipes/tus-resumable-uploads.md) · [⚡ gRPC Streaming](docs/recipes/grpc-streaming-transfers.md) · [🔮 HotChocolate GraphQL](docs/recipes/graphql-hotchocolate-uploads.md)
   - **Verification & Async:** [🔬 MIME Detection & Extension Checks](docs/recipes/mime-detection-and-extension-validation.md) · [🦠 ClamAV + YARA-X Parallel Scanning](docs/recipes/malware-scanning-clamav-yarax.md) · [⚡ Async Scanning (Mode 2A/2B), Direct-to-Cloud (Mode 3) & Hybrid Routing](docs/recipes/async-scanning-and-direct-uploads.md)
   - **Storage & HA:** [☁️ Cloud Object Storage](docs/recipes/cloud-object-storage.md) · [📂 Cloud Drives](docs/recipes/cloud-drives-and-collaboration.md) · [🔌 Enterprise Protocols & Shares](docs/recipes/enterprise-protocols-and-shares.md) · [📦 Artifactory & NuGet v3](docs/recipes/artifact-registries-artifactory-nuget.md) · [🔀 Multi-Storage Fan-Out & Failover](docs/recipes/multi-storage-fanout-and-failover.md)
-  - **Downloads, UX & Testing:** [🌊 Streaming Downloads & IDOR Guard](docs/recipes/streaming-downloads-and-idor-protection.md) · [📡 SignalR, Angular & React](docs/recipes/realtime-progress-signalr-and-frontends.md) · [🧪 Non-Web Hosts, Plugins & Testing](docs/recipes/non-web-hosts-and-testing.md)
-- **🏛️ [Architecture Decision Records (`docs/adr/`)](docs/adr/README.md)** — 20 ADRs (`0001`–`0020`) documenting every major architectural, security, packaging, multi-storage, FileScan consolidation, async/direct upload, Dapper job store, and verification decision.
+  - **Downloads, UX & Testing:** [🌊 Streaming Downloads & IDOR Guard](docs/recipes/streaming-downloads-and-idor-protection.md) · [📡 SSE, SignalR, Angular & React](docs/recipes/realtime-progress-signalr-and-frontends.md) · [🧪 Non-Web Hosts, Plugins & Testing](docs/recipes/non-web-hosts-and-testing.md)
+- **🏛️ [Architecture Decision Records (`docs/adr/`)](docs/adr/README.md)** — 21 ADRs (`0001`–`0021`) documenting every major architectural, security, packaging, multi-storage, FileScan consolidation, async/direct upload, Dapper job store, pluggable SSE/SignalR notification transports, and verification decision.
 - **📋 [Storage Provider Reference (`docs/storage-providers.md`)](docs/storage-providers.md)** — conditional create/rollback guarantees and live S3/R2/MinIO contract testing.
 
 ---
@@ -63,7 +63,7 @@ flowchart LR
         T5["📦 Artifact Registries & Composite HA<br/>(Artifactory · NuGet v3 · Parallel Multi-Storage)"]
     end
 
-    Hub["📡 SignalR Hub<br/>Live Upload Progress"]
+    Hub["📡 Notification Transports<br/>SSE · SignalR · Custom"]
 
     S1 & S2 & S3 & S4 & S5 & S6 --> Auth
     AllOk -->|"🚀 Commit Verified Files"| T1 & T2 & T3 & T4 & T5
@@ -98,15 +98,18 @@ Staged files are cleaned up after success, rejection, or cancellation. If a late
 
 ## Quick start
 
-**1. Add the packages to an existing ASP.NET Core app.** The local disk target is already included in core; cloud/protocol storage targets come from `AdaskoTheBeAsT.Storage.*` and scan engines from `AdaskoTheBeAsT.FileScan.*` on NuGet.org. When developing locally against this repository, run `dotnet pack -c Release -o artifacts` to generate all 13 `.nupkg` packages and restore from `artifacts/` alongside NuGet.org.
+**1. Add the packages to an existing ASP.NET Core app.** The local disk target is already included in core; cloud/protocol storage targets come from `AdaskoTheBeAsT.Storage.*` and scan engines from `AdaskoTheBeAsT.FileScan.*` on NuGet.org. Install `Notification.Sse` and/or `Notification.SignalR` if you want live push progress (omit both for polling-only or gRPC streaming). When developing locally against this repository, run `dotnet pack -c Release -o artifacts` to generate all 15 `.nupkg` packages and restore from `artifacts/` alongside NuGet.org.
 
 ```powershell
-dotnet add package AdaskoTheBeAsT.FileTransfer.AspNetCore --version 1.0.0
-dotnet add package AdaskoTheBeAsT.FileTransfer.DependencyInjection --version 1.0.0
-dotnet add package AdaskoTheBeAsT.FileTransfer.Source.Multipart --version 1.0.0
-dotnet add package AdaskoTheBeAsT.FileTransfer.Scanner.FileScan --version 1.0.0
+dotnet add package AdaskoTheBeAsT.FileTransfer.AspNetCore --version 2.0.0
+dotnet add package AdaskoTheBeAsT.FileTransfer.DependencyInjection --version 2.0.0
+dotnet add package AdaskoTheBeAsT.FileTransfer.Source.Multipart --version 2.0.0
+dotnet add package AdaskoTheBeAsT.FileTransfer.Scanner.FileScan --version 2.0.0
 dotnet add package AdaskoTheBeAsT.FileScan.Engine.ClamAV --version 1.0.0
-dotnet add package AdaskoTheBeAsT.FileTransfer.Detector.Libmagic --version 1.0.0
+dotnet add package AdaskoTheBeAsT.FileTransfer.Detector.Libmagic --version 2.0.0
+# Optional live progress transport(s) — install SSE, SignalR, or both:
+dotnet add package AdaskoTheBeAsT.FileTransfer.Notification.Sse --version 2.0.0
+dotnet add package AdaskoTheBeAsT.FileTransfer.Notification.SignalR --version 2.0.0
 ```
 
 **2. Start a local scanner.** This example assumes the ASP.NET Core app runs on the host. Wait for `clamd` to finish loading its signatures before uploading. Only the host loopback interface is exposed.
@@ -115,7 +118,7 @@ dotnet add package AdaskoTheBeAsT.FileTransfer.Detector.Libmagic --version 1.0.0
 docker run --rm --name uploads-clamd -p 127.0.0.1:3310:3310 clamav/clamav:1.4
 ```
 
-**3. Register sources, pipelines, targets, and routes.** Add this to `Program.cs` in an app that already configures bearer authentication. The authenticated principal must have a unique `ClaimTypes.NameIdentifier` and a `permission=files.write` claim for this example policy.
+**3. Register sources, pipelines, targets, notification transports, and routes.** Add this to `Program.cs` in an app that already configures bearer authentication. The authenticated principal must have a unique `ClaimTypes.NameIdentifier` and a `permission=files.write` claim for this example policy.
 
 ```csharp
 using AdaskoTheBeAsT.FileTransfer;
@@ -123,6 +126,8 @@ using AdaskoTheBeAsT.FileTransfer.AspNetCore;
 using AdaskoTheBeAsT.FileTransfer.DependencyInjection;
 using AdaskoTheBeAsT.FileScan.Engine.ClamAV;
 using AdaskoTheBeAsT.FileTransfer.Detector.Libmagic;
+using AdaskoTheBeAsT.FileTransfer.Notification.SignalR;
+using AdaskoTheBeAsT.FileTransfer.Notification.Sse;
 using AdaskoTheBeAsT.FileTransfer.Scanner.FileScan;
 using AdaskoTheBeAsT.FileTransfer.Source.Multipart;
 
@@ -144,6 +149,8 @@ builder.Services.AddFileScanClamAvEngine(clam =>
 
 builder.Services.AddFileTransfer(ft => ft
     .AddAspNetCoreEndpoints()
+    .AddSseUploadNotifications()      // Optional: Server-Sent Events transport
+    .AddSignalRUploadNotifications()  // Optional: SignalR transport
     .AddStaging("shared", new UploadStagingOptions { Directory = Path.Combine(dataRoot, "staging") })
     .AddBufferedFormSource("form")
     .AddStreamingMultipartSource("stream")
@@ -158,7 +165,8 @@ var app = builder.Build();
 app.UseAuthentication();
 app.UseAuthorization();
 
-app.MapUploadProgress("/hubs/uploads");
+app.MapSseUploadNotifications("/events/uploads", "write-uploads").DisableRequestTimeout();
+app.MapSignalRUploadNotifications("/hubs/uploads").DisableRequestTimeout();
 app.MapValidatedUpload("/uploads/form", new UploadEndpointOptions
 {
     SourceName = "form",
@@ -446,28 +454,58 @@ app.MapFileScanVerdictWebhook("/webhooks/filescan/verdict", o => o.Secret = webh
 
 ## Run the frontend demos
 
-The [Nx workspace](frontend) has separate Angular and React apps. Each uses its own controls for buffered forms and streaming multipart:
+The `frontend/` directory contains three standalone **Nx 24.1 + Yarn 4.19.0** workspaces (Angular, React, and Vue). Each workspace exposes a publishable framework library (`@adaskothebeast/file-transfer-angular`, `@adaskothebeast/file-transfer-react`, `@adaskothebeast/file-transfer-vue`) and **8 layout apps** (`ui-list`, `ui-matrix`, `ui-cards`, `ui-board`, `ui-split`, `ui-inbox`, `ui-swipe`, `ui-activity`) plus `ui-e2e` for Playwright. Every app supports both an interactive **Simulated batch** mode and a **Live Upload API** mode (SSE, SignalR, or HTTP polling across buffered form, streaming multipart, async Mode 2A, and hybrid routes) with runtime `env-config` and production `.gz` / `.br` / `.zst` pre-compression:
 
-| Framework | Library import | Demo |
-| --- | --- | --- |
-| Angular | `@adaskothebeast/angular/upload` | `http://127.0.0.1:4200` |
-| React | `@adaskothebeast/react/upload` | `http://127.0.0.1:4201` |
+| Workspace | Publishable npm package | Dev ports (`ui-list` .. `ui-activity`) | Start command example |
+| --- | --- | --- | --- |
+| [`frontend/angular`](frontend/angular) | `@adaskothebeast/file-transfer-angular` | `http://localhost:4200` – `4207` | `yarn start:list` |
+| [`frontend/react`](frontend/react) | `@adaskothebeast/file-transfer-react` | `http://localhost:4210` – `4217` | `yarn start:list` |
+| [`frontend/vue`](frontend/vue) | `@adaskothebeast/file-transfer-vue` | `http://localhost:4220` – `4227` | `yarn start:list` |
 
 From the repository root run `docker compose up --build`. The stack starts the [.NET minimal API](samples/UploadApi) alongside ClamAV and YARA-X (`adaskothebeast/yarax-webapi:chiseled`, running both scanners in parallel; optional `sidecar`, `async-composite`, and `async-split` profiles add `filescan-webapi` and `filescan-worker`), waits for ClamAV, and publishes only the API on `127.0.0.1:53921`. It keeps uploads and scanner signatures in named volumes. The API uses a local-only demo cookie minted by `/demo/session`; replace it with real authentication before deployment.
 
-With Node.js 24.15+ (see `frontend/package.json` for the supported ranges), run:
+With Node.js 24.15+ (each workspace bundles Yarn 4.19.0 in `.yarn/releases/`), run inside any of the three workspaces (`angular`, `react`, or `vue`):
 
 ```powershell
-cd frontend
-npm ci
-npm run start:angular
-# In a separate terminal in frontend:
-npm run start:react
+cd frontend/angular   # or frontend/react or frontend/vue
+yarn install
+yarn start:list       # or start:matrix, start:cards, start:board, start:split, start:inbox, start:swipe, start:activity
 ```
 
-Both apps proxy uploads and SignalR to the sample API. Try a non-empty plain text, PNG, or PDF file. Run `npm run build` to build both demos and the three libraries, and `npm test` to check the frontend request format. If you already run `clamd` locally, you can start the API outside Docker with `dotnet run --project samples/UploadApi -- --urls http://127.0.0.1:53921`.
+All apps proxy `/demo`, `/uploads`, `/events`, and `/hubs` (WebSockets) to `http://127.0.0.1:53921`. Try a non-empty plain text, PNG, or PDF file. Run `yarn build` to produce production bundles with `.gz`, `.br`, and `.zst` pre-compressed assets (leaving runtime `env-config*.js` uncompressed), `yarn build:lib` to build the publishable library package under `dist/libs/`, `yarn lint`, `yarn test`, and (for React and Vue) `yarn typecheck`. If you already run `clamd` locally, you can start the API outside Docker with `dotnet run --project samples/UploadApi -- --urls http://127.0.0.1:53921`.
+### Local Entra ID stack & offline scanner signature caching (`compose.entra.yaml`)
 
-For use in another app, install the framework package and `@adaskothebeast/upload-client`. Import `BufferedUpload` and `MultipartUpload` from the framework's `/upload` entry point. Configure each with its endpoint and hub URL, plus an optional `accessToken` callback. Angular takes an `[options]` input and emits `(uploaded)`; React takes props and calls `onUploaded`.
+For testing with **Microsoft Entra ID** (both BFF OIDC Cookie and SPA MSAL PKCE + JWT Bearer), host-mounted intermediate (quarantine) and final folders, and all three frontends in Docker, use `compose.entra.yaml` (full walkthrough in [`docs/local-docker-entra.md`](docs/local-docker-entra.md)).
+
+Both `compose.yaml` and `compose.entra.yaml` support **persistent signature/rule caching with automatic updates disabled by default** so container restarts and rebuilds do not hit ClamAV CDN (`429`) or GitHub API (`60 req/hr`) rate limits:
+
+1. **Initial run — download all ClamAV signatures and all YARA Forge (`Full`) rules once:**
+   - **ClamAV:** On an empty cache (no `main.cvd` yet), `clamav/clamav:1.4` automatically performs one initial `freshclam` download even when `CLAMAV_NO_FRESHCLAMD=true`, then skips the background `freshclam` daemon.
+   - **YARA-X:** Enable `YARAX_FORGE_AUTO_UPDATE=true` once so `yarax` downloads and compiles the full YARA Forge package (`yara-forge-full.yrxc` + `yara-forge-manifest.json`) into `./local-stores/yarax-rules` (or your configured `YARAX_RULES_SOURCE`):
+   ```powershell
+   # PowerShell (use compose.yaml instead of compose.entra.yaml if running the demo stack)
+   $env:YARAX_FORGE_AUTO_UPDATE='true'
+   docker compose -f compose.entra.yaml up -d clamd yarax
+   docker compose -f compose.entra.yaml logs -f yarax   # wait for "Synced YARA Forge rules (Full, ...)", then Ctrl+C
+   ```
+   ```bash
+   # Bash / Linux / macOS
+   YARAX_FORGE_AUTO_UPDATE=true docker compose -f compose.entra.yaml up -d clamd yarax
+   docker compose -f compose.entra.yaml logs -f yarax
+   ```
+2. **Disable automatic updates for normal offline runs (default):**
+   Clear the temporary shell variable (both `CLAMAV_NO_FRESHCLAMD=true` and `YARAX_FORGE_AUTO_UPDATE=false` are the defaults) and recreate `yarax`:
+   ```powershell
+   Remove-Item Env:YARAX_FORGE_AUTO_UPDATE -ErrorAction SilentlyContinue
+   docker compose -f compose.entra.yaml up -d --build
+   ```
+   Both scanners now load directly from cache with **zero** outbound requests on restarts. Always stop with `docker compose -f compose.entra.yaml down` (without `-v`, which removes named volumes).
+3. **Refresh manually or re-enable automatic updates later:**
+   - **One-off manual refresh:** run `docker compose -f compose.entra.yaml exec clamd freshclam` for ClamAV, or re-run Step 1 with `YARAX_FORGE_AUTO_UPDATE=true` (followed by Step 2) for YARA-X.
+   - **Re-enable ongoing auto-updates:** set `CLAMAV_NO_FRESHCLAMD=false` (`FRESHCLAM_CHECKS=1`), `YARAX_FORGE_AUTO_UPDATE=true`, and `YARAX_FORGE_UPDATE_INTERVAL=24:00:00` in `.env`, then run `docker compose -f compose.entra.yaml up -d --force-recreate clamd yarax`.
+4. **Central caches shared across repositories and stacks:**
+   - **Central host folders (simplest):** point `.env` in every repo to shared host folders outside the repository (`CLAMAV_SIGNATURES_SOURCE=D:/docker-cache/clamav` and `YARAX_RULES_SOURCE=D:/docker-cache/yarax-rules`; on Linux run `sudo chown -R 1654:1654 <yarax-cache-dir>`).
+   - **External Docker volumes or team LAN mirrors:** see [Scanner Signature Caching & Central Caches](docs/local-docker-entra.md#4-scanner-signature-caching-offline-mode-and-central-caches) for full copy, external-volume, and `cvdupdate` mirror instructions.
 
 ---
 
@@ -870,9 +908,11 @@ await result.Content.CopyToAsync(destinationStream, cancellationToken);
 
 ---
 
-## Follow progress with SignalR
+## Follow live progress (SSE & SignalR)
 
-Connect with the same authenticated identity as the upload request. Listen for `UploadProgressDetailed(operationId, stage, fileNumber, bytes, totalBytes, percentage)` and filter by the UUID you send in `X-Upload-Id`. The original five-argument `UploadProgress` event is still sent. Subscribe to just one event.
+Install **`AdaskoTheBeAsT.FileTransfer.Notification.Sse`**, **`AdaskoTheBeAsT.FileTransfer.Notification.SignalR`**, both simultaneously, or neither (zero transports yields `NullUploadProgress.Instance`). Both transports emit the exact same single-object JSON wire payloads (`UploadProgressEvent`, `UploadFileProgressEvent`, `UploadStorageTargetProgressEvent`) under canonical event names `UploadProgress`, `UploadFileProgress`, and `UploadStorageTargetProgress` ([ADR 0021](docs/adr/0021-pluggable-notification-transports-signalr-and-sse.md)).
+
+Connect with the same authenticated identity (`ClaimTypes.NameIdentifier`) as the upload request and correlate by the UUID you send in `X-Upload-Id` (and optionally `?operationId={guid}` on `/events/uploads`).
 
 | Stage | What to display |
 | --- | --- |
@@ -915,81 +955,65 @@ stateDiagram-v2
     Canceled --> [*]
 ```
 
-### Real-time SignalR flow
+### Real-time notification flow (SSE / SignalR / Custom)
 
 ```mermaid
 sequenceDiagram
     participant C as 🧑‍💻 Client
     participant A as 🚪 Upload Endpoint
     participant P as 🛡️ Shared Pipeline
-    participant H as 📡 SignalR Hub
+    participant N as 📡 SSE / SignalR Transport
     participant S as 🗄️ Storage Target
 
-    C->>H: 🔐 Connect with bearer token / cookie
+    C->>N: 🔐 Connect (/events/uploads or /hubs/uploads)
     C->>A: 📤 POST upload with X-Upload-Id
     A->>P: 📦 Begin staged batch
-    P-->>H: 📥 Receiving (0..100%)
-    H-->>C: 📊 Live reception progress
-    P-->>H: 🔬 CheckingMime & 🦠 Scanning per file
-    H-->>C: 🔍 Validation stage updates
+    P-->>N: 📥 UploadProgress (Receiving 0..100%)
+    N-->>C: 📊 Live reception progress
+    P-->>N: 🔬 CheckingMime & 🦠 Scanning per file
+    N-->>C: 🔍 Validation stage updates
 
     alt ✅ Every file passes MIME & malware scan
         P->>S: 🚀 Stream verified files
-        P-->>H: 🚀 Storing (batch %)
-        H-->>C: 📈 Storage transfer progress
+        P-->>N: 🚀 UploadProgress / UploadStorageTargetProgress
+        N-->>C: 📈 Storage transfer progress
         S-->>P: 🧾 StorageReceipts
-        P-->>H: ✅ Completed
-        H-->>C: 🎉 Done for operationId
+        P-->>N: ✅ UploadProgress (Completed)
+        N-->>C: 🎉 Done for operationId
         P-->>A: 📦 Files, receipts, and fields
         A-->>C: ✅ 200 OK JSON
     else 🚫 Rejected, 💥 Failed, or 🛑 Canceled
-        P-->>H: 🚨 Terminal stage (Rejected / Failed / Canceled)
-        H-->>C: 🔔 Best-effort terminal update
+        P-->>N: 🚨 Terminal stage (Rejected / Failed / Canceled)
+        N-->>C: 🔔 Best-effort terminal update
         P-->>A: 🧹 Clean staging & surface error
         A-->>C: 🚫 413 / 415 / 422 / 503 response
     end
 ```
 
-```javascript
-import { HubConnectionBuilder } from "@microsoft/signalr";
+```typescript
+import { createSseProgressTransport, upload } from "@adaskothebeast/upload-client";
+// Optional: import { createSignalRProgressTransport } from "@adaskothebeast/upload-client/signalr";
 
-export async function upload(file, getAccessToken, onProgress) {
-    const operationId = crypto.randomUUID();
-    const hub = new HubConnectionBuilder()
-        .withUrl("/hubs/uploads", { accessTokenFactory: getAccessToken })
-        .build();
+export async function uploadWithLiveProgress(file: File, getAccessToken: () => Promise<string>, onProgress: (p: unknown) => void) {
+    // Zero-dependency SSE: cookie auth uses EventSource; Bearer auth uses fetch() streaming (no token in query string).
+    const progress = createSseProgressTransport("/events/uploads", getAccessToken);
+    // Or swap in SignalR with one line:
+    // const progress = createSignalRProgressTransport("/hubs/uploads", getAccessToken);
 
-    hub.on("UploadProgressDetailed", (id, stage, fileNumber, bytes, totalBytes, percentage) => {
-        if (id === operationId) {
-            onProgress({ stage, fileNumber, bytes, totalBytes, percentage });
-        }
-    });
-
-    await hub.start();
-    try {
-        const body = new FormData();
-        body.append("files", file);
-        const response = await fetch("/uploads/stream", {
-            method: "POST",
-            headers: {
-                Authorization: `Bearer ${await getAccessToken()}`,
-                "X-Upload-Id": operationId,
-            },
-            body,
-        });
-        if (!response.ok) {
-            throw new Error(`Upload failed: HTTP ${response.status}`);
-        }
-        return await response.json();
-    } finally {
-        await hub.stop();
-    }
+    const controller = new AbortController();
+    return await upload(
+        { endpoint: "/uploads/stream", progress, accessToken: getAccessToken },
+        "multipart",
+        [file],
+        onProgress,
+        controller.signal,
+    );
 }
 ```
 
 Events are best effort and aren't replayed. If you implement a custom `IUploadStorage`, override the `StoreAsync` overload with `IProgress<long>` to report intermediate bytes for the current file. Without it, storage progress advances when each file is confirmed.
 
-Configure JWT bearer authentication to accept SignalR's `access_token` query parameter **only on the hub route** for browser transports that need it. Use HTTPS and avoid logging that query value. The default SignalR user-ID provider and upload endpoint must agree on a unique `ClaimTypes.NameIdentifier` across accepted issuers and tenants. Use scale-out when the hub and upload can land on different instances.
+For SSE, apply `.DisableRequestTimeout()` (response headers automatically include `X-Accel-Buffering: no` and periodic `Heartbeat` keepalives), enforce `SseUploadNotificationOptions` connection caps (`429`), and prefer HTTP/2 or HTTP/3. For SignalR browser WebSockets, configure JWT bearer authentication to accept `access_token` **only on the hub route** over HTTPS and avoid logging that query value. Both transports require a unique `ClaimTypes.NameIdentifier` across accepted issuers and tenants; configure backplane scale-out (Redis/Azure SignalR for SignalR, or custom `IUploadProgressStreamPublisher`/`IUploadProgressStreamSubscriber` for SSE) when notifications and uploads land on different replicas.
 
 ---
 
@@ -1019,14 +1043,14 @@ When sibling checkouts (`..\AdaskoTheBeAsT.Storage`, `..\AdaskoTheBeAsT.Messagin
 
 ```mermaid
 flowchart LR
-    Suite["🧪 Solution & Test Pyramid<br/>(33 Projects · 19 Test Suites · net10.0 + net11.0)"]
-    Suite -->|"⚡ Milliseconds"| Unit["🧩 13 Unit Test Suites<br/>1 per shipping library (policy, DI, AsyncScan, Dapper, detectors, scanner, sources)"]
-    Suite -->|"🌐 Real Kestrel"| Kestrel["🚀 5 Full-Stack Suites<br/>AspNetCore · UploadApi OWASP · Tus · gRPC · GraphQL"]
+    Suite["🧪 Solution & Test Pyramid<br/>(37 Projects · 21 Test Suites · net10.0 + net11.0)"]
+    Suite -->|"⚡ Milliseconds"| Unit["🧩 15 Unit Test Suites<br/>1 per shipping library (policy, DI, AsyncScan, Dapper, Notification.*, detectors, scanner, sources)"]
+    Suite -->|"🌐 Real Kestrel"| Kestrel["🚀 5 Full-Stack Suites<br/>AspNetCore (SSE + SignalR) · UploadApi OWASP · Tus · gRPC · GraphQL"]
     Suite -->|"🐳 Live Docker + WireMock"| Scanner["📦 1 Scanner Integration Suite<br/>ClamAV · YARA-X · CompositeScanEngine · FileScan HTTP WireMock"]
 ```
 
-- **Solution layout (`AdaskoTheBeAsT.FileTransfer.slnx`, 33 projects total):** 13 shipping library projects in `src/`, 1 hardened sample API in `samples/UploadApi/`, **13** unit test projects in `test/unit/`, and **6** integration test projects in `test/integ/`.
-- **`test/unit/` (13 projects):** one `.Test` project per shipping library (`FileTransfer`, `DependencyInjection`, `AspNetCore`, `AsyncScan`, `JobStore.Dapper`, `Detector.FileSignatures`, `Detector.Libmagic`, `Detector.ManagedCodeMimeTypes`, `Scanner.FileScan`, `Source.Grpc`, `Source.HotChocolate`, `Source.Multipart`, `Source.Tus`). Each project multi-targets `net10.0` and `net11.0`.
+- **Solution layout (`AdaskoTheBeAsT.FileTransfer.slnx`, 37 projects total):** 15 shipping library projects in `src/`, 1 hardened sample API in `samples/UploadApi/`, **15** unit test projects in `test/unit/`, and **6** integration test projects in `test/integ/`.
+- **`test/unit/` (15 projects):** one `.Test` project per shipping library (`FileTransfer`, `DependencyInjection`, `AspNetCore`, `AsyncScan`, `JobStore.Dapper`, `Notification.SignalR`, `Notification.Sse`, `Detector.FileSignatures`, `Detector.Libmagic`, `Detector.ManagedCodeMimeTypes`, `Scanner.FileScan`, `Source.Grpc`, `Source.HotChocolate`, `Source.Multipart`, `Source.Tus`). Each project multi-targets `net10.0` and `net11.0`.
 - **`test/integ/` (6 projects):**
   - **ASP.NET Core, sample OWASP security & full-stack sources (real Kestrel + `Detector.Libmagic`):** [ASP.NET Core endpoint, Alba + Reqnroll, SignalR, and Mode 2A/2B/3 checks](test/integ/AdaskoTheBeAsT.FileTransfer.AspNetCore.IntegrationTest/UploadPolicy.feature), `UploadApi.IntegrationTest` (OWASP security headers, HSTS/`__Host-` cookies, `AllowedHosts`, rate limiting, `X-Correlation-ID`, sanitized RFC 9457 fallback errors, health probes), `Source.Tus.IntegrationTest` (HTTP/1.1 resumable uploads + SHA-256 checksums), `Source.Grpc.IntegrationTest` (HTTP/2 streaming + progress), and `Source.HotChocolate.IntegrationTest` (GraphQL multipart uploads + error mapping).
   - **Testcontainers + WireMock (`Scanner.FileScan.IntegrationTest`):** exercises `clamav/clamav:1.4`, `adaskothebeast/yarax-webapi:chiseled`, `CompositeScanEngine`, and `FileScan.WebApi` WireMock.Net HTTP wire contracts (auto-skipped when Linux Docker containers are unavailable; set `FILETRANSFER_SKIP_DOCKER_TESTS=1` to force-skip).
@@ -1043,15 +1067,32 @@ Normal builds treat warnings as errors. To review FileTransfer against the exten
 
 ---
 
+## Upgrading from v1.x to v2.0.0
+
+Version `2.0.0` removes hidden SignalR coupling from `AdaskoTheBeAsT.FileTransfer.AspNetCore` and introduces pluggable `Notification.*` transport packages ([ADR 0021](docs/adr/0021-pluggable-notification-transports-signalr-and-sse.md)):
+
+| v1.x | v2.0.0 |
+| --- | --- |
+| SignalR bundled in `AdaskoTheBeAsT.FileTransfer.AspNetCore` | Install `AdaskoTheBeAsT.FileTransfer.Notification.SignalR` and/or `AdaskoTheBeAsT.FileTransfer.Notification.Sse` (or neither for polling-only / gRPC) |
+| Implicit `services.AddSignalR()` inside `AddUploadEndpoints()` | Call `.AddSignalRUploadNotifications()` and/or `.AddSseUploadNotifications()` on `IServiceCollection` or `IFileTransferBuilder` |
+| `app.MapUploadProgress("/hubs/uploads")` | `app.MapSignalRUploadNotifications("/hubs/uploads")` and/or `app.MapSseUploadNotifications("/events/uploads", policy)` |
+| SignalR events `UploadProgressDetailed(id, stage, fileNumber, bytes, totalBytes, percentage)` and legacy 5-arg `UploadProgress(...)` | Single canonical JSON object payload `UploadProgress` (`UploadProgressEvent`), matching `UploadFileProgress` (`UploadFileProgressEvent`) and `UploadStorageTargetProgress` (`UploadStorageTargetProgressEvent`) across both SignalR and SSE |
+| `SignalRUploadProgress` registered directly as `IUploadProgressNotifier` | Producers inject `IUploadProgressNotifier` (`CompositeUploadProgressNotifier`); transports implement `IUploadProgressTransport` and register via `AddUploadProgressTransport<T>()` |
+| Frontend `UploadOptions.hubUrl: string` (hard dependency on `@microsoft/signalr`) | Optional `UploadOptions.progress?: UploadProgressTransport` with zero-dependency `createSseProgressTransport('/events/uploads')` in `@adaskothebeast/upload-client` and opt-in `createSignalRProgressTransport('/hubs/uploads')` in `@adaskothebeast/upload-client/signalr` |
+
+---
+
 ## Package map
 
-### Packages in this repository (13 NuGet packages)
+### Packages in this repository (15 NuGet packages)
 
 | Package | Owns |
 | --- | --- |
-| `AdaskoTheBeAsT.FileTransfer` | Core upload/download contracts (`IUploadStorage`, `IDownloadStorage`), `StorageUploadAdapter` / `StorageDownloadAdapter` + `IStorageCapabilityProvider`, pipeline, staging, MIME policy, async job abstractions (`IUploadJobStore`, `IUploadJobReader`, `IUploadJobWriter`, `IUploadJobQueryStore`), composite storage, and local directory upload & download storage |
-| `AdaskoTheBeAsT.FileTransfer.DependencyInjection` | `AddFileTransfer` fluent builder, `StorageBridgeBuilderExtensions` (`AddNamedStorageTarget`, `AddStorageTarget`, `AddStorageWriteTarget`, `AddStorageReadTarget`), independent upload/download target registries, composite builders, and named pipeline/target wiring for web and non-web hosts |
-| `AdaskoTheBeAsT.FileTransfer.AspNetCore` | `IHttpUploadSource`, `BufferedFormUploadSource`, `IHttpUploadExecutor`, `IHttpDownloadExecutor`, `MapValidatedUpload`, `MapFileDownload`, Mode 2A/3 & hybrid endpoints (`MapAsyncValidatedUpload`, `MapHybridValidatedUpload`, `MapUploadStatus`, `MapUploadCancel`, `MapDirectUploadNegotiation`, `MapDirectUploadComplete`), `UploadProcessingWorker`, authorization, and SignalR |
+| `AdaskoTheBeAsT.FileTransfer` | Core upload/download contracts (`IUploadStorage`, `IDownloadStorage`), notification contracts & composite fan-out (`IUploadProgressNotifier`, `IUploadProgressTransport`, `CompositeUploadProgressNotifier`, `NullUploadProgress`, unified wire DTOs, `IUploadProgressStreamPublisher`/`Subscriber`), `StorageUploadAdapter` / `StorageDownloadAdapter` + `IStorageCapabilityProvider`, pipeline, staging, MIME policy, async job abstractions, composite storage, and local directory upload & download storage |
+| `AdaskoTheBeAsT.FileTransfer.DependencyInjection` | `AddFileTransfer` fluent builder, `AddUploadProgressTransport<T>`, `StorageBridgeBuilderExtensions` (`AddNamedStorageTarget`, `AddStorageTarget`, `AddStorageWriteTarget`, `AddStorageReadTarget`), independent upload/download target registries, composite builders, and named pipeline/target wiring for web and non-web hosts |
+| `AdaskoTheBeAsT.FileTransfer.AspNetCore` | `IHttpUploadSource`, `BufferedFormUploadSource`, `IHttpUploadExecutor`, `IHttpDownloadExecutor`, `MapValidatedUpload`, `MapFileDownload`, Mode 2A/3 & hybrid endpoints (`MapAsyncValidatedUpload`, `MapHybridValidatedUpload`, `MapUploadStatus`, `MapUploadCancel`, `MapDirectUploadNegotiation`, `MapDirectUploadComplete`), `UploadProcessingWorker`, and authorization (zero SignalR or SSE coupling) |
+| `AdaskoTheBeAsT.FileTransfer.Notification.SignalR` | SignalR progress transport (`UploadProgressHub`, `SignalRUploadProgressTransport`, `AddSignalRUploadNotifications`, `MapSignalRUploadNotifications`) |
+| `AdaskoTheBeAsT.FileTransfer.Notification.Sse` | Native .NET 10/11 Server-Sent Events progress transport (`SseUploadNotificationOptions`, `InMemoryUploadProgressStreamBroker`, `SseUploadProgressTransport`, `AddSseUploadNotifications`, `MapSseUploadNotifications`) |
 | `AdaskoTheBeAsT.FileTransfer.AsyncScan` | Mode 2B/3 cloud async scanning (`MessagingAsyncScanDispatcher`, `FileScanVerdictProcessor`, `FileScanVerdictConsumerWorker`, HMAC-SHA256 `MapFileScanVerdictWebhook`, multi-engine quorum `VerdictEvaluator`, `StorageEventDirectUploadConsumerWorker`, and `MessagingUploadEventPublisher`) |
 | `AdaskoTheBeAsT.FileTransfer.JobStore.Dapper` | Durable multi-pod `IUploadJobStore` backed by Dapper with atomic row-version CAS, idempotent schema bootstrap (`DapperUploadJobSchemaInitializer`), and built-in SQL dialects for SQLite, SQL Server, PostgreSQL, MySQL, and Oracle |
 | `AdaskoTheBeAsT.FileTransfer.Detector.FileSignatures` | Pure-managed content-based MIME detection with `FileSignatures` (binary, archive, OOXML, and custom formats) |

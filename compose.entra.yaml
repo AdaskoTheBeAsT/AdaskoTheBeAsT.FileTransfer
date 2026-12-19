@@ -1,0 +1,188 @@
+# Local Docker Compose stack for testing AdaskoTheBeAsT.FileTransfer with Microsoft Entra ID
+# (both BFF OIDC Cookie and SPA MSAL PKCE + JWT Bearer modes) and host-folder intermediate/final stores.
+#
+# Quick start:
+#   1. Copy .env.example -> .env and fill in your Entra Tenant ID, API Client ID, and Frontend Client ID.
+#   2. Put your API Client Secret into secrets/entra_api_client_secret.txt (git-ignored).
+#   3. Create host store folders (or let Docker create them):
+#        local-stores/staging, local-stores/intermediate, local-stores/final, local-stores/keys
+#   4. Run: docker compose -f compose.entra.yaml up --build
+#
+# See docs/local-docker-entra.md for full Microsoft Entra ID app registration instructions.
+
+services:
+  api:
+    build:
+      context: .
+      dockerfile: samples/UploadApi/Dockerfile
+    ports:
+      - "127.0.0.1:${API_PORT:-53921}:8080"
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      HOME: /tmp
+      Uploads__DataRoot: /data
+      Uploads__StagingDirectory: /data/staging
+      Uploads__IntermediateDirectory: /data/intermediate
+      Uploads__FinalDirectory: /data/final
+      Uploads__ClamAvHost: clamd
+      Uploads__YaraXUrl: http://yarax:8080
+      Uploads__MaxFileBytes: "${UPLOADS_MAX_FILE_BYTES:-67108864}"
+      Uploads__MaxBatchBytes: "${UPLOADS_MAX_BATCH_BYTES:-134217728}"
+      Uploads__HybridSyncThresholdBytes: "${UPLOADS_HYBRID_SYNC_THRESHOLD_BYTES:-1048576}"
+      Entra__Enabled: "true"
+      Entra__Mode: "${ENTRA_AUTH_MODE:-Both}"
+      Entra__Instance: "${ENTRA_INSTANCE:-https://login.microsoftonline.com/}"
+      Entra__TenantId: "${ENTRA_TENANT_ID:?Set ENTRA_TENANT_ID in .env}"
+      Entra__ApiClientId: "${ENTRA_API_CLIENT_ID:?Set ENTRA_API_CLIENT_ID in .env}"
+      Entra__ApiClientSecretFile: /run/secrets/entra_api_client_secret
+      Entra__Audience: "${ENTRA_API_AUDIENCE:-}"
+      Entra__RequiredScope: "${ENTRA_REQUIRED_SCOPE:-access_as_user}"
+      Entra__FrontendClientId: "${ENTRA_FRONTEND_CLIENT_ID:-}"
+      Entra__EnforceAllowedClientIds: "${ENTRA_ENFORCE_ALLOWED_CLIENT_IDS:-true}"
+      Entra__DataProtectionKeysDirectory: /data/keys
+    secrets:
+      - entra_api_client_secret
+    volumes:
+      - "${LOCAL_STAGING_DIR:-./local-stores/staging}:/data/staging"
+      - "${LOCAL_INTERMEDIATE_DIR:-./local-stores/intermediate}:/data/intermediate"
+      - "${LOCAL_FINAL_DIR:-./local-stores/final}:/data/final"
+      - "${LOCAL_KEYS_DIR:-./local-stores/keys}:/data/keys"
+    read_only: true
+    tmpfs:
+      - /tmp:uid=1654,gid=1654,mode=0700
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      clamd:
+        condition: service_healthy
+      yarax:
+        condition: service_started
+
+  clamd:
+    image: clamav/clamav:1.4
+    environment:
+      CLAMD_CONF_StreamMaxLength: "${CLAMD_STREAM_MAX_LENGTH:-70M}"
+      CLAMAV_NO_FRESHCLAMD: "${CLAMAV_NO_FRESHCLAMD:-true}"
+      FRESHCLAM_CHECKS: "${FRESHCLAM_CHECKS:-1}"
+    volumes:
+      - "${CLAMAV_SIGNATURES_SOURCE:-clamav-signatures}:/var/lib/clamav"
+      - "${LOCAL_STAGING_DIR:-./local-stores/staging}:/data/staging:ro"
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "clamdcheck.sh"]
+      interval: 10s
+      timeout: 5s
+      retries: 18
+      start_period: 90s
+
+  yarax:
+    image: adaskothebeast/yarax-webapi:chiseled
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      HOME: /tmp
+      YaraXConfiguration__MaxFileBytes: "${UPLOADS_MAX_FILE_BYTES:-67108864}"
+      YaraXConfiguration__RulesDirectory: "${YARAX_RULES_DIR:-/data/rules}"
+      YaraXConfiguration__AllowEmptyRules: "${YARAX_ALLOW_EMPTY_RULES:-true}"
+      YaraXConfiguration__YaraForge__AutoUpdate: "${YARAX_FORGE_AUTO_UPDATE:-false}"
+      YaraXConfiguration__YaraForge__Package: "${YARAX_FORGE_PACKAGE:-Full}"
+      YaraXConfiguration__YaraForge__TargetDirectory: /data/rules
+      YaraXConfiguration__YaraForge__SyncOnStartup: "${YARAX_FORGE_SYNC_ON_STARTUP:-true}"
+      YaraXConfiguration__YaraForge__UpdateInterval: "${YARAX_FORGE_UPDATE_INTERVAL:-24:00:00}"
+    volumes:
+      - "${YARAX_RULES_SOURCE:-./local-stores/yarax-rules}:/data/rules"
+    read_only: true
+    tmpfs:
+      - /tmp:uid=1654,gid=1654,mode=0700
+      - /app/temp:uid=1654,gid=1654,mode=0700
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+  frontend-angular:
+    build:
+      context: ./frontend
+      dockerfile: angular/Dockerfile
+      args:
+        APP_NAME: "${FRONTEND_APP:-ui-list}"
+    ports:
+      - "127.0.0.1:${ANGULAR_PORT:-4200}:8080"
+    environment:
+      API_BASE_URL: ""
+      DEFAULT_TRANSPORT: "${DEFAULT_TRANSPORT:-sse}"
+      AUTH_MODE: "${FRONTEND_AUTH_MODE:-auto}"
+      ENTRA_TENANT_ID: "${ENTRA_TENANT_ID:-}"
+      ENTRA_CLIENT_ID: "${ENTRA_FRONTEND_CLIENT_ID:-}"
+      ENTRA_API_SCOPE: "${ENTRA_API_SCOPE:-}"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      api:
+        condition: service_started
+
+  frontend-react:
+    build:
+      context: ./frontend
+      dockerfile: react/Dockerfile
+      args:
+        APP_NAME: "${FRONTEND_APP:-ui-list}"
+    ports:
+      - "127.0.0.1:${REACT_PORT:-4210}:8080"
+    environment:
+      API_BASE_URL: ""
+      DEFAULT_TRANSPORT: "${DEFAULT_TRANSPORT:-sse}"
+      AUTH_MODE: "${FRONTEND_AUTH_MODE:-auto}"
+      ENTRA_TENANT_ID: "${ENTRA_TENANT_ID:-}"
+      ENTRA_CLIENT_ID: "${ENTRA_FRONTEND_CLIENT_ID:-}"
+      ENTRA_API_SCOPE: "${ENTRA_API_SCOPE:-}"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      api:
+        condition: service_started
+
+  frontend-vue:
+    build:
+      context: ./frontend
+      dockerfile: vue/Dockerfile
+      args:
+        APP_NAME: "${FRONTEND_APP:-ui-list}"
+    ports:
+      - "127.0.0.1:${VUE_PORT:-4220}:8080"
+    environment:
+      API_BASE_URL: ""
+      DEFAULT_TRANSPORT: "${DEFAULT_TRANSPORT:-sse}"
+      AUTH_MODE: "${FRONTEND_AUTH_MODE:-auto}"
+      ENTRA_TENANT_ID: "${ENTRA_TENANT_ID:-}"
+      ENTRA_CLIENT_ID: "${ENTRA_FRONTEND_CLIENT_ID:-}"
+      ENTRA_API_SCOPE: "${ENTRA_API_SCOPE:-}"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    depends_on:
+      api:
+        condition: service_started
+
+secrets:
+  entra_api_client_secret:
+    file: "${ENTRA_API_CLIENT_SECRET_FILE:-./secrets/entra_api_client_secret.txt}"
+
+volumes:
+  clamav-signatures:

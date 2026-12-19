@@ -124,4 +124,59 @@ public sealed class FileScanDetailedScannerTests
         matched.Verdict.Should().Be(TransferScanVerdict.Clean);
         matched.ErrorMessage.Should().BeNull();
     }
+
+    [Fact]
+    public async Task FileScanEngineUploadScanner_ReportsPerSubEngineProgressAsync()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var engine = new Mock<IScanEngine>(MockBehavior.Strict);
+        engine.SetupGet(e => e.EngineName).Returns("composite");
+        engine.SetupGet(e => e.MaximumFileBytes).Returns(1024 * 1024);
+
+        var finding = new ScanFinding("yarax", "Rule_Match");
+        engine
+            .Setup(e => e.ScanStreamAsync(It.IsAny<Stream>(), 5, null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(
+                new ScanEngineResult(
+                    "composite",
+                    FileScanVerdict.Infected,
+                    5,
+                    null,
+                    null,
+                    [finding],
+                    Duration: TimeSpan.FromMilliseconds(22),
+                    SubResults:
+                    [
+                        new ScanEngineResult("clamav", FileScanVerdict.Clean, 5, "1.4", "27500", [], Duration: TimeSpan.FromMilliseconds(9)),
+                        new ScanEngineResult("yarax", FileScanVerdict.Infected, 5, "1.0", "rules-v3", [finding], Duration: TimeSpan.FromMilliseconds(13)),
+                    ]));
+
+        var scanner = new FileScanEngineUploadScanner(engine.Object);
+        var updates = new List<UploadScannerProgressUpdate>();
+        using var stream = new MemoryStream("hello"u8.ToArray());
+
+        var result = await scanner.ScanDetailedAsync(
+            stream,
+            5,
+            (update, _) =>
+            {
+                updates.Add(update);
+                return ValueTask.CompletedTask;
+            },
+            ct);
+
+        result.Verdict.Should().Be(TransferScanVerdict.Infected);
+        updates.Should().Contain(u => u.ScannerName == "composite" && u.Status == UploadScannerStatus.InProgress);
+        updates.Should().Contain(u =>
+            u.ScannerName == "clamav"
+            && u.Status == UploadScannerStatus.Completed
+            && u.Verdict == TransferScanVerdict.Clean
+            && u.RulesOrDatabaseVersion == "27500");
+        updates.Should().Contain(u =>
+            u.ScannerName == "yarax"
+            && u.Status == UploadScannerStatus.Completed
+            && u.Verdict == TransferScanVerdict.Infected
+            && u.Detail == "yarax:Rule_Match"
+            && u.RulesOrDatabaseVersion == "rules-v3");
+    }
 }

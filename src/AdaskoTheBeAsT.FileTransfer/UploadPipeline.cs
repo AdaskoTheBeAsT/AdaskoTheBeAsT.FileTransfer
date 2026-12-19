@@ -183,7 +183,8 @@ public sealed class UploadPipeline(
             progress,
             new(number, UploadStage.CheckingMime, UploadFileStageStatus.InProgress),
             token).ConfigureAwait(false);
-        var detection = await mime.DetectAndRequireAllowedAsync(source, staged.Original.FileName, token)
+        var detection = await mime
+            .DetectAndRequireAllowedAsync(source, staged.Original.FileName, number, progress, token)
             .ConfigureAwait(false);
         await ReportFileAsync(
             progress,
@@ -207,6 +208,7 @@ public sealed class UploadPipeline(
             detection.ExtensionMatchesMimeType,
             staged.Writer.Sha256Hex)
         {
+            MimeDetectors = detection.Detectors,
             ScanResult = scanResult,
         };
     }
@@ -227,7 +229,7 @@ public sealed class UploadPipeline(
             new(number, UploadStage.Scanning, UploadFileStageStatus.InProgress),
             token).ConfigureAwait(false);
         var (verdict, detailedResult) =
-            await ScanStagedOrStreamAsync(staged, source, length, token).ConfigureAwait(false);
+            await ScanStagedOrStreamAsync(staged, source, length, number, progress, token).ConfigureAwait(false);
         token.ThrowIfCancellationRequested();
         if (detailedResult is not null && detailedResult.EffectiveFindings.Count > 0)
         {
@@ -348,52 +350,30 @@ public sealed class UploadPipeline(
         UploadWorkspace.StagedFile staged,
         FileStream source,
         long length,
+        int fileNumber,
+        IUploadProgress? progress,
         CancellationToken cancellationToken)
     {
         var scanStart = Stopwatch.GetTimestamp();
         var scannerName = scanner.GetType().Name;
-        string scanMode;
-        ScanVerdict verdict;
-        UploadScanResult? details = null;
-        if (scanner is IDetailedUploadScanner detailedScanner)
-        {
-            if (scanner is IStagedUploadScanner)
-            {
-                scanMode = "staged";
-                var stagedScanFile = new StagedScanFile(
-                    staged.Key,
-                    staged.Path,
-                    staged.RelativePath,
-                    length,
-                    staged.Writer.Sha256Hex);
-                details = await detailedScanner.ScanStagedFileDetailedAsync(stagedScanFile, cancellationToken)
-                    .ConfigureAwait(false);
-            }
-            else
-            {
-                scanMode = "stream";
-                details = await detailedScanner.ScanDetailedAsync(source, length, cancellationToken)
-                    .ConfigureAwait(false);
-            }
-
-            verdict = details?.Verdict ?? ScanVerdict.Unavailable;
-        }
-        else if (scanner is IStagedUploadScanner stagedScanner)
-        {
-            scanMode = "staged";
-            var stagedScanFile = new StagedScanFile(
+        var stagedScanFile = scanner is IStagedUploadScanner
+            ? new StagedScanFile(
                 staged.Key,
                 staged.Path,
                 staged.RelativePath,
                 length,
-                staged.Writer.Sha256Hex);
-            verdict = await stagedScanner.ScanStagedFileAsync(stagedScanFile, cancellationToken).ConfigureAwait(false);
-        }
-        else
-        {
-            scanMode = "stream";
-            verdict = await scanner.ScanAsync(source, length, cancellationToken).ConfigureAwait(false);
-        }
+                staged.Writer.Sha256Hex)
+            : null;
+        var (verdict, details, scanMode) = await UploadComponentProgressHelper
+            .ScanStagedOrStreamWithProgressAsync(
+                scanner,
+                stagedScanFile,
+                source,
+                length,
+                fileNumber,
+                progress,
+                cancellationToken)
+            .ConfigureAwait(false);
 
         FileTransferTelemetry.RecordScan(
             scannerName,
@@ -431,6 +411,42 @@ public sealed class UploadPipeline(
             try
             {
                 await files.ReportFileAsync(update, token).ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+                /* Telemetry must not change the upload outcome. */
+            }
+        }
+    }
+
+    public static async ValueTask ReportMimeDetectorAsync(
+        IUploadProgress? progress,
+        UploadMimeDetectorProgress update,
+        CancellationToken token)
+    {
+        if (progress is IUploadMimeDetectorProgress detectorProgress)
+        {
+            try
+            {
+                await detectorProgress.ReportMimeDetectorAsync(update, token).ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+                /* Telemetry must not change the upload outcome. */
+            }
+        }
+    }
+
+    public static async ValueTask ReportScannerAsync(
+        IUploadProgress? progress,
+        UploadScannerProgress update,
+        CancellationToken token)
+    {
+        if (progress is IUploadScannerProgress scannerProgress)
+        {
+            try
+            {
+                await scannerProgress.ReportScannerAsync(update, token).ConfigureAwait(false);
             }
             catch (Exception)
             {

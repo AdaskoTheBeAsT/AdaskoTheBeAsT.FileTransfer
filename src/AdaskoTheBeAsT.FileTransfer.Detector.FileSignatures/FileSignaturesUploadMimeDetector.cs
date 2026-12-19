@@ -11,8 +11,10 @@ namespace AdaskoTheBeAsT.FileTransfer.Detector.FileSignatures;
 /// Identifies MIME types from a bounded stream view using <see cref="FileFormatInspector"/>,
 /// with stream-origin isolation, Office Open XML manifest bounds, and fail-closed handling for malformed containers.
 /// </summary>
-public sealed class FileSignaturesUploadMimeDetector : IUploadMimeDetector
+public sealed class FileSignaturesUploadMimeDetector : INamedUploadMimeDetector
 {
+    public const string DefaultDetectorName = "file-signatures";
+
     private const string ContentTypesEntryName = "[Content_Types].xml";
     private readonly int _inspectionBytes;
     private readonly int _maxOfficeOpenXmlManifestBytes;
@@ -65,6 +67,9 @@ public sealed class FileSignaturesUploadMimeDetector : IUploadMimeDetector
                 Array.FindAll(formats, static format => format is not OfficeOpenXml));
         }
     }
+
+    /// <inheritdoc />
+    public string DetectorName => DefaultDetectorName;
 
     /// <inheritdoc />
     public async ValueTask<string?> DetectAsync(

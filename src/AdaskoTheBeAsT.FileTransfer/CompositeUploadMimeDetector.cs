@@ -39,9 +39,9 @@ public sealed class CompositeUploadMimeDetectorOptions
 
 /// <summary>
 /// Combines multiple <see cref="IUploadMimeDetector"/> instances sequentially or in parallel
-/// and returns the aggregated MIME type, canonical extension, and extension-match status.
+/// and returns the aggregated MIME type, canonical extension, extension-match status, and per-detector outcomes.
 /// </summary>
-public sealed class CompositeUploadMimeDetector : IUploadMimeDetector
+public sealed class CompositeUploadMimeDetector : IProgressReportingUploadMimeDetector
 {
     private readonly IUploadMimeDetector[] _detectors;
     private readonly UploadExecutionMode _executionMode;
@@ -102,9 +102,17 @@ public sealed class CompositeUploadMimeDetector : IUploadMimeDetector
     }
 
     /// <inheritdoc />
-    public async ValueTask<UploadMimeDetectionResult> DetectResultAsync(
+    public ValueTask<UploadMimeDetectionResult> DetectResultAsync(
         Stream source,
         string? fileName = null,
+        CancellationToken cancellationToken = default) =>
+        DetectResultAsync(source, fileName, progressCallback: null, cancellationToken);
+
+    /// <inheritdoc />
+    public async ValueTask<UploadMimeDetectionResult> DetectResultAsync(
+        Stream source,
+        string? fileName,
+        Func<UploadMimeDetectorProgressUpdate, CancellationToken, ValueTask>? progressCallback,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(source);
@@ -112,7 +120,13 @@ public sealed class CompositeUploadMimeDetector : IUploadMimeDetector
 
         if (_detectors.Length == 1)
         {
-            return await _detectors[0].DetectResultAsync(source, fileName, cancellationToken).ConfigureAwait(false);
+            var single = await RunSingleDetectorAsync(
+                _detectors[0],
+                source,
+                fileName,
+                progressCallback,
+                cancellationToken).ConfigureAwait(false);
+            return single.Result with { Detectors = single.Outcomes };
         }
 
         if (!source.CanSeek)
@@ -127,7 +141,8 @@ public sealed class CompositeUploadMimeDetector : IUploadMimeDetector
                     cancellationToken).ConfigureAwait(false);
                 cancellationToken.ThrowIfCancellationRequested();
                 using var memory = new MemoryStream(buffer, 0, read, writable: false, publiclyVisible: true);
-                return await DetectSeekableAsync(memory, fileName, cancellationToken).ConfigureAwait(false);
+                return await DetectSeekableAsync(memory, fileName, progressCallback, cancellationToken)
+                    .ConfigureAwait(false);
             }
             finally
             {
@@ -135,29 +150,34 @@ public sealed class CompositeUploadMimeDetector : IUploadMimeDetector
             }
         }
 
-        return await DetectSeekableAsync(source, fileName, cancellationToken).ConfigureAwait(false);
+        return await DetectSeekableAsync(source, fileName, progressCallback, cancellationToken).ConfigureAwait(false);
     }
 
     private async ValueTask<UploadMimeDetectionResult> DetectSeekableAsync(
         Stream source,
         string? fileName,
+        Func<UploadMimeDetectorProgressUpdate, CancellationToken, ValueTask>? progressCallback,
         CancellationToken cancellationToken)
     {
         if (_executionMode == UploadExecutionMode.Parallel)
         {
-            return await DetectParallelAsync(source, fileName, cancellationToken).ConfigureAwait(false);
+            return await DetectParallelAsync(source, fileName, progressCallback, cancellationToken)
+                .ConfigureAwait(false);
         }
 
-        return await DetectSequentialAsync(source, fileName, cancellationToken).ConfigureAwait(false);
+        return await DetectSequentialAsync(source, fileName, progressCallback, cancellationToken)
+            .ConfigureAwait(false);
     }
 
     private async ValueTask<UploadMimeDetectionResult> DetectSequentialAsync(
         Stream source,
         string? fileName,
+        Func<UploadMimeDetectorProgressUpdate, CancellationToken, ValueTask>? progressCallback,
         CancellationToken cancellationToken)
     {
         var origin = source.Position;
         var results = new List<UploadMimeDetectionResult>(_detectors.Length);
+        var outcomes = new List<UploadMimeDetectorOutcome>(_detectors.Length);
         string? agreedMime = null;
 
         try
@@ -166,13 +186,20 @@ public sealed class CompositeUploadMimeDetector : IUploadMimeDetector
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 source.Position = origin;
-                var current = await _detectors[i].DetectResultAsync(source, fileName, cancellationToken)
-                    .ConfigureAwait(false);
-                results.Add(current);
+                var run = await RunSingleDetectorAsync(
+                    _detectors[i],
+                    source,
+                    fileName,
+                    progressCallback,
+                    cancellationToken).ConfigureAwait(false);
+                results.Add(run.Result);
+                outcomes.AddRange(run.Outcomes);
 
-                if (TryShortCircuitSequential(current, fileName, ref agreedMime, out var shortCircuit))
+                if (TryShortCircuitSequential(run.Result, fileName, ref agreedMime, out var shortCircuit))
                 {
-                    return shortCircuit;
+                    await EmitSkippedDetectorsAsync(i + 1, outcomes, progressCallback, cancellationToken)
+                        .ConfigureAwait(false);
+                    return shortCircuit with { Detectors = outcomes };
                 }
             }
         }
@@ -181,7 +208,24 @@ public sealed class CompositeUploadMimeDetector : IUploadMimeDetector
             source.Position = origin;
         }
 
-        return CombineResults(results, fileName);
+        return CombineResults(results, fileName) with { Detectors = outcomes };
+    }
+
+    private async ValueTask EmitSkippedDetectorsAsync(
+        int startIndex,
+        List<UploadMimeDetectorOutcome> outcomes,
+        Func<UploadMimeDetectorProgressUpdate, CancellationToken, ValueTask>? progressCallback,
+        CancellationToken cancellationToken)
+    {
+        for (var j = startIndex; j < _detectors.Length; j++)
+        {
+            var skippedName = UploadComponentProgressHelper.ResolveDetectorName(_detectors[j]);
+            outcomes.Add(new UploadMimeDetectorOutcome(skippedName, UploadMimeDetectorStatus.Skipped));
+            await UploadComponentProgressHelper.InvokeCallbackSafelyAsync(
+                progressCallback,
+                new UploadMimeDetectorProgressUpdate(skippedName, UploadMimeDetectorStatus.Skipped),
+                cancellationToken).ConfigureAwait(false);
+        }
     }
 
     private bool TryShortCircuitSequential(
@@ -222,23 +266,104 @@ public sealed class CompositeUploadMimeDetector : IUploadMimeDetector
     private async ValueTask<UploadMimeDetectionResult> DetectParallelAsync(
         Stream source,
         string? fileName,
+        Func<UploadMimeDetectorProgressUpdate, CancellationToken, ValueTask>? progressCallback,
         CancellationToken cancellationToken)
     {
         using var views = ConcurrentStreamViews.Create(source, _detectors.Length);
-        var tasks = new Task<UploadMimeDetectionResult>[_detectors.Length];
+        using var callbackGate = progressCallback is null ? null : new SemaphoreSlim(1, 1);
+        var serializedCallback = UploadComponentProgressHelper.SerializeCallback(progressCallback, callbackGate);
+        var tasks = new Task<SingleDetectorRun>[_detectors.Length];
         for (var i = 0; i < _detectors.Length; i++)
         {
             var detector = _detectors[i];
             var view = views.Views[i];
             tasks[i] = Task.Run(
-                () => detector.DetectResultAsync(view, fileName, cancellationToken).AsTask(),
+                () => RunSingleDetectorAsync(detector, view, fileName, serializedCallback, cancellationToken).AsTask(),
                 CancellationToken.None);
         }
 
-        var results = await Task.WhenAll(tasks).ConfigureAwait(false);
+        var runs = await Task.WhenAll(tasks).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
-        return CombineResults(results, fileName);
+
+        var results = new UploadMimeDetectionResult[runs.Length];
+        var outcomes = new List<UploadMimeDetectorOutcome>(runs.Length);
+        for (var i = 0; i < runs.Length; i++)
+        {
+            results[i] = runs[i].Result;
+            outcomes.AddRange(runs[i].Outcomes);
+        }
+
+        return CombineResults(results, fileName) with { Detectors = outcomes };
     }
+
+    private static async ValueTask<SingleDetectorRun> RunSingleDetectorAsync(
+        IUploadMimeDetector detector,
+        Stream source,
+        string? fileName,
+        Func<UploadMimeDetectorProgressUpdate, CancellationToken, ValueTask>? progressCallback,
+        CancellationToken cancellationToken)
+    {
+        if (detector is IProgressReportingUploadMimeDetector reportingDetector)
+        {
+            var nestedResult = await reportingDetector
+                .DetectResultAsync(source, fileName, progressCallback, cancellationToken)
+                .ConfigureAwait(false);
+            var nestedOutcomes = nestedResult.Detectors
+                                 ?? [CreateCompletedOutcome(UploadComponentProgressHelper.ResolveDetectorName(detector), nestedResult)];
+            return new SingleDetectorRun(nestedResult, nestedOutcomes);
+        }
+
+        var detectorName = UploadComponentProgressHelper.ResolveDetectorName(detector);
+        await UploadComponentProgressHelper.InvokeCallbackSafelyAsync(
+            progressCallback,
+            new UploadMimeDetectorProgressUpdate(detectorName, UploadMimeDetectorStatus.InProgress),
+            cancellationToken).ConfigureAwait(false);
+
+        try
+        {
+            var current = await detector.DetectResultAsync(source, fileName, cancellationToken).ConfigureAwait(false);
+            var outcome = CreateCompletedOutcome(detectorName, current);
+            await UploadComponentProgressHelper.InvokeCallbackSafelyAsync(
+                progressCallback,
+                new UploadMimeDetectorProgressUpdate(
+                    detectorName,
+                    UploadMimeDetectorStatus.Completed,
+                    outcome.MimeType,
+                    outcome.Extension,
+                    outcome.ExtensionMatchesMimeType),
+                cancellationToken).ConfigureAwait(false);
+            return new SingleDetectorRun(current, [outcome]);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            await UploadComponentProgressHelper.InvokeCallbackSafelyAsync(
+                progressCallback,
+                new UploadMimeDetectorProgressUpdate(
+                    detectorName,
+                    UploadMimeDetectorStatus.Failed,
+                    Error: ex.Message),
+                CancellationToken.None).ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    private static UploadMimeDetectorOutcome CreateCompletedOutcome(
+        string detectorName,
+        UploadMimeDetectionResult result) =>
+        new(
+            detectorName,
+            UploadMimeDetectorStatus.Completed,
+            NormalizeMime(result.MimeType),
+            result.Extension,
+            result.ExtensionMatchesMimeType);
+
+    private readonly record struct SingleDetectorRun(
+        UploadMimeDetectionResult Result,
+        IReadOnlyList<UploadMimeDetectorOutcome> Outcomes);
 
     private UploadMimeDetectionResult CombineResults(
         IReadOnlyList<UploadMimeDetectionResult> results,

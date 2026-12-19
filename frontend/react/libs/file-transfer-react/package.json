@@ -1,0 +1,42 @@
+{
+  "name": "@adaskothebeast/file-transfer-react",
+  "version": "0.1.0",
+  "description": "React upload controls, SSE/SignalR progress transports, and transfer UI layouts for AdaskoTheBeAsT.FileTransfer.",
+  "license": "MIT",
+  "type": "module",
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/AdaskoTheBeAsT/AdaskoTheBeAsT.FileTransfer.git",
+    "directory": "frontend/react/libs/file-transfer-react"
+  },
+  "main": "./index.js",
+  "module": "./index.js",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./index.js"
+    },
+    "./styles.css": "./styles.css"
+  },
+  "sideEffects": [
+    "./styles.css"
+  ],
+  "peerDependencies": {
+    "react": ">=19.0.0",
+    "react-dom": ">=19.0.0",
+    "@microsoft/signalr": ">=10.0.0",
+    "@azure/msal-browser": ">=5.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@microsoft/signalr": {
+      "optional": true
+    },
+    "@azure/msal-browser": {
+      "optional": true
+    }
+  }
+}

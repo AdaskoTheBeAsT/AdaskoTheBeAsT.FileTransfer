@@ -1,0 +1,39 @@
+{
+  "name": "file-transfer-angular",
+  "$schema": "../../node_modules/nx/schemas/project-schema.json",
+  "projectType": "library",
+  "sourceRoot": "libs/file-transfer-angular/src",
+  "prefix": "up",
+  "tags": [
+    "scope:file-transfer-angular",
+    "type:ui"
+  ],
+  "targets": {
+    "build": {
+      "executor": "@nx/angular:package",
+      "outputs": [
+        "{workspaceRoot}/dist/libs/file-transfer-angular"
+      ],
+      "options": {
+        "project": "libs/file-transfer-angular/ng-package.json"
+      },
+      "configurations": {
+        "production": {
+          "tsConfig": "libs/file-transfer-angular/tsconfig.lib.prod.json"
+        },
+        "development": {
+          "tsConfig": "libs/file-transfer-angular/tsconfig.lib.json"
+        }
+      },
+      "defaultConfiguration": "production"
+    },
+    "test": {
+      "outputs": [
+        "{workspaceRoot}/.reports/libs/file-transfer-angular/coverage"
+      ],
+      "options": {
+        "passWithNoTests": true
+      }
+    }
+  }
+}

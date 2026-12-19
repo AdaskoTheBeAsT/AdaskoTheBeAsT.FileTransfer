@@ -1,0 +1,7 @@
+/dist
+/coverage
+/.reports
+/.nx/cache
+/.nx/workspace-data
+/.nx/self-healing
+.angular

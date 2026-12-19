@@ -42,7 +42,7 @@ Cloud, drive, protocol, and artifact-registry storage targets live in the compan
 | Recipe | What you'll build | Key packages |
 | --- | --- | --- |
 | 🌊 [Zero-Buffer Streaming Downloads & IDOR Protection](streaming-downloads-and-idor-protection.md) | Hardened `GET`/`HEAD` endpoints with byte ranges, ETags, `ResolveFileAsync`, and split read/write targets | `AspNetCore`, `DependencyInjection` |
-| 📡 [Real-Time Progress with SignalR, Angular & React](realtime-progress-signalr-and-frontends.md) | Live batch, file, and per-store progress over SignalR plus ready-made Angular and React components | `AspNetCore`, `@adaskothebeast/*` |
+| 📡 [Real-Time Progress with SSE, SignalR, Angular & React](realtime-progress-signalr-and-frontends.md) | Live batch, file, and per-store progress over SSE and/or SignalR plus ready-made Angular and React components | `Notification.Sse`, `Notification.SignalR`, `@adaskothebeast/*` |
 | 🧪 [Non-Web Hosts, Custom Plugins & Testing Overrides](non-web-hosts-and-testing.md) | Worker services, custom `IUploadStorage` / `IDownloadStorage` / detectors / scanners, and `Replace*` test doubles | `AdaskoTheBeAsT.FileTransfer`, `DependencyInjection` |
 
 ---
@@ -51,6 +51,6 @@ Cloud, drive, protocol, and artifact-registry storage targets live in the compan
 
 - 🔐 **Zero-trust defaults**: Every recipe treats client filenames and `Content-Type` headers as untrusted input. Storage targets write under server-generated keys only after MIME and malware checks succeed.
 - 🎯 **Split upload & download naming**: Built-in disk targets expose `AddDirectoryTarget`, `AddDirectoryUploadTarget`, and `AddDirectoryDownloadTarget`. For Layer 0 `AdaskoTheBeAsT.Storage.*` providers, register the store with `builder.Services.AddStorage*` and bridge it with `AddNamedStorageTarget(name, enableUpload: ..., enableDownload: ...)` (or `AddStorageWriteTarget` / `AddStorageReadTarget`) whenever you want write-only dropboxes or read-only replicas.
-- ⚙️ **Local package feed**: To test the 13 packages built straight from this repo against NuGet.org dependencies, run `dotnet pack AdaskoTheBeAsT.FileTransfer.slnx -c Release -o artifacts -p:UseLocalStorageProjects=false -p:UseLocalMessagingProjects=false -p:UseLocalFileScanProjects=false` and add `./artifacts` as a local NuGet source.
+- ⚙️ **Local package feed**: To test the 15 packages built straight from this repo against NuGet.org dependencies, run `dotnet pack AdaskoTheBeAsT.FileTransfer.slnx -c Release -o artifacts -p:UseLocalStorageProjects=false -p:UseLocalMessagingProjects=false -p:UseLocalFileScanProjects=false` and add `./artifacts` as a local NuGet source.
 
 [⬅️ Back to README](../../README.md) · [🏛️ Read the ADRs](../adr/README.md)

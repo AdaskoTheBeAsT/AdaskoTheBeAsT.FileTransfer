@@ -16,7 +16,7 @@ services:
       - staging:/staging
     read_only: true
     tmpfs:
-      - /tmp
+      - /tmp:uid=1654,gid=1654,mode=0700
     cap_drop:
       - ALL
     security_opt:
@@ -29,8 +29,12 @@ services:
 
   clamd:
     image: clamav/clamav:1.4
+    environment:
+      CLAMD_CONF_StreamMaxLength: "${CLAMD_STREAM_MAX_LENGTH:-70M}"
+      CLAMAV_NO_FRESHCLAMD: "${CLAMAV_NO_FRESHCLAMD:-true}"
+      FRESHCLAM_CHECKS: "${FRESHCLAM_CHECKS:-1}"
     volumes:
-      - signatures:/var/lib/clamav
+      - "${CLAMAV_SIGNATURES_SOURCE:-signatures}:/var/lib/clamav"
       - staging:/staging:ro
     security_opt:
       - no-new-privileges:true
@@ -46,10 +50,20 @@ services:
     environment:
       ASPNETCORE_ENVIRONMENT: Development
       HOME: /tmp
+      YaraXConfiguration__MaxFileBytes: "${UPLOADS_MAX_FILE_BYTES:-67108864}"
+      YaraXConfiguration__RulesDirectory: "${YARAX_RULES_DIR:-/data/rules}"
+      YaraXConfiguration__AllowEmptyRules: "${YARAX_ALLOW_EMPTY_RULES:-true}"
+      YaraXConfiguration__YaraForge__AutoUpdate: "${YARAX_FORGE_AUTO_UPDATE:-false}"
+      YaraXConfiguration__YaraForge__Package: "${YARAX_FORGE_PACKAGE:-Full}"
+      YaraXConfiguration__YaraForge__TargetDirectory: /data/rules
+      YaraXConfiguration__YaraForge__SyncOnStartup: "${YARAX_FORGE_SYNC_ON_STARTUP:-true}"
+      YaraXConfiguration__YaraForge__UpdateInterval: "${YARAX_FORGE_UPDATE_INTERVAL:-24:00:00}"
+    volumes:
+      - "${YARAX_RULES_SOURCE:-./local-stores/yarax-rules}:/data/rules"
     read_only: true
     tmpfs:
-      - /tmp
-      - /app/temp
+      - /tmp:uid=1654,gid=1654,mode=0700
+      - /app/temp:uid=1654,gid=1654,mode=0700
     cap_drop:
       - ALL
     security_opt:
@@ -72,8 +86,8 @@ services:
       - staging:/staging:ro
     read_only: true
     tmpfs:
-      - /tmp
-      - /app/temp
+      - /tmp:uid=1654,gid=1654,mode=0700
+      - /app/temp:uid=1654,gid=1654,mode=0700
     cap_drop:
       - ALL
     security_opt:
@@ -92,8 +106,8 @@ services:
       - uploads:/uploads:ro
     read_only: true
     tmpfs:
-      - /tmp
-      - /app/temp
+      - /tmp:uid=1654,gid=1654,mode=0700
+      - /app/temp:uid=1654,gid=1654,mode=0700
     cap_drop:
       - ALL
     security_opt:
