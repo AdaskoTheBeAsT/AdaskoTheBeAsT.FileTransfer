@@ -21,7 +21,7 @@ You have two existing app registrations in Microsoft Entra ID: one for the **API
    - `http://localhost:4200/signin-oidc` (Angular)
    - `http://localhost:4210/signin-oidc` (React)
    - `http://localhost:4220/signin-oidc` (Vue)
-   - `http://localhost:53921/signin-oidc` (optional, direct API access)
+   - `http://localhost:15392/signin-oidc` (optional, direct API access)
 
    Do **not** enable Implicit grant (Access tokens / ID tokens checkboxes stay unchecked; `UploadApi` uses Authorization Code + PKCE).
 2. **Certificates & secrets -> Client secrets**:

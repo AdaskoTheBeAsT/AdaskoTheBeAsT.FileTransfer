@@ -462,7 +462,7 @@ The `frontend/` directory contains three standalone **Nx 24.1 + Yarn 4.19.0** wo
 | [`frontend/react`](frontend/react) | `@adaskothebeast/file-transfer-react` | `http://localhost:4210` – `4217` | `yarn start:list` |
 | [`frontend/vue`](frontend/vue) | `@adaskothebeast/file-transfer-vue` | `http://localhost:4220` – `4227` | `yarn start:list` |
 
-From the repository root run `docker compose up --build`. The stack starts the [.NET minimal API](samples/UploadApi) alongside ClamAV and YARA-X (`adaskothebeast/yarax-webapi:chiseled`, running both scanners in parallel; optional `sidecar`, `async-composite`, and `async-split` profiles add `filescan-webapi` and `filescan-worker`), waits for ClamAV, and publishes only the API on `127.0.0.1:53921`. It keeps uploads and scanner signatures in named volumes. The API uses a local-only demo cookie minted by `/demo/session`; replace it with real authentication before deployment.
+From the repository root run `docker compose up --build`. The stack starts the [.NET minimal API](samples/UploadApi) alongside ClamAV and YARA-X (`adaskothebeast/yarax-webapi:chiseled`, running both scanners in parallel; optional `sidecar`, `async-composite`, and `async-split` profiles add `filescan-webapi` and `filescan-worker`), waits for ClamAV, and publishes only the API on `127.0.0.1:15392`. It keeps uploads and scanner signatures in named volumes. The API uses a local-only demo cookie minted by `/demo/session`; replace it with real authentication before deployment.
 
 With Node.js 24.15+ (each workspace bundles Yarn 4.19.0 in `.yarn/releases/`), run inside any of the three workspaces (`angular`, `react`, or `vue`):
 
@@ -472,7 +472,7 @@ yarn install
 yarn start:list       # or start:matrix, start:cards, start:board, start:split, start:inbox, start:swipe, start:activity
 ```
 
-All apps proxy `/demo`, `/uploads`, `/events`, and `/hubs` (WebSockets) to `http://127.0.0.1:53921`. Try a non-empty plain text, PNG, or PDF file. Run `yarn build` to produce production bundles with `.gz`, `.br`, and `.zst` pre-compressed assets (leaving runtime `env-config*.js` uncompressed), `yarn build:lib` to build the publishable library package under `dist/libs/`, `yarn lint`, `yarn test`, and (for React and Vue) `yarn typecheck`. If you already run `clamd` locally, you can start the API outside Docker with `dotnet run --project samples/UploadApi -- --urls http://127.0.0.1:53921`.
+All apps proxy `/demo`, `/uploads`, `/events`, and `/hubs` (WebSockets) to `http://127.0.0.1:15392`. Try a non-empty plain text, PNG, or PDF file. Run `yarn build` to produce production bundles with `.gz`, `.br`, and `.zst` pre-compressed assets (leaving runtime `env-config*.js` uncompressed), `yarn build:lib` to build the publishable library package under `dist/libs/`, `yarn lint`, `yarn test`, and (for React and Vue) `yarn typecheck`. If you already run `clamd` locally, you can start the API outside Docker with `dotnet run --project samples/UploadApi -- --urls http://127.0.0.1:15392`.
 ### Local Entra ID stack & offline scanner signature caching (`compose.entra.yaml`)
 
 For testing with **Microsoft Entra ID** (both BFF OIDC Cookie and SPA MSAL PKCE + JWT Bearer), host-mounted intermediate (quarantine) and final folders, and all three frontends in Docker, use `compose.entra.yaml` (full walkthrough in [`docs/local-docker-entra.md`](docs/local-docker-entra.md)).

@@ -1,17 +1,17 @@
 [
   {
     "context": ["/auth/**", "/signin-oidc", "/signout-callback-oidc"],
-    "target": "http://127.0.0.1:53921",
+    "target": "http://127.0.0.1:15392",
     "changeOrigin": false
   },
   {
     "context": ["/demo/**", "/uploads/**", "/events/**"],
-    "target": "http://127.0.0.1:53921",
+    "target": "http://127.0.0.1:15392",
     "changeOrigin": false
   },
   {
     "context": ["/hubs/**"],
-    "target": "http://127.0.0.1:53921",
+    "target": "http://127.0.0.1:15392",
     "changeOrigin": false,
     "ws": true
   }

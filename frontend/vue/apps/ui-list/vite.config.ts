@@ -6,7 +6,7 @@ import { compression, defineAlgorithm } from 'vite-plugin-compression2';
 import zlib from 'node:zlib';
 import { nxReadySignal } from '@nx/vite/plugins/nx-ready-signal.plugin';
 
-const api = 'http://127.0.0.1:53921';
+const api = 'http://127.0.0.1:15392';
 
 const manualChunks: ManualChunks = (id: string) => {
   if (id.includes('config.ts')) {
