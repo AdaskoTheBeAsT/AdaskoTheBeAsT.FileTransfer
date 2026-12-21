@@ -311,7 +311,7 @@ public sealed class TusCoverageTests : IDisposable
 
         var mimeMock = new Mock<IUploadMimeDetector>(MockBehavior.Strict);
         mimeMock.Setup(m => m.DetectAsync(It.IsAny<Stream>(), It.IsAny<CancellationToken>()))
-            .Returns(ValueTask.FromResult<string?>("text/plain"));
+            .ReturnsAsync("text/plain");
         var scanMock = new Mock<IUploadScanner>(MockBehavior.Strict);
         scanMock.SetupGet(s => s.MaximumFileBytes).Returns(100);
         scanMock.Setup(s => s.ScanAsync(It.IsAny<Stream>(), It.IsAny<long>(), It.IsAny<CancellationToken>()))

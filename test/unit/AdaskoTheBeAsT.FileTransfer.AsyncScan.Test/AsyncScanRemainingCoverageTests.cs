@@ -123,7 +123,7 @@ public sealed class AsyncScanRemainingCoverageTests
         var storeMock = new Mock<IUploadJobStore>(MockBehavior.Strict);
         storeMock
             .Setup(s => s.FindByQuarantineObjectKeyAsync("obj-1", ct))
-            .Returns(ValueTask.FromResult<UploadJob?>(emptyFilesJob));
+            .ReturnsAsync(emptyFilesJob);
         storeMock
             .Setup(s => s.TryUpdateAsync(emptyFilesJob.JobId, It.IsAny<Func<UploadJob, UploadJob?>>(), ct))
             .Returns((Guid _, Func<UploadJob, UploadJob?> transform, CancellationToken _) =>

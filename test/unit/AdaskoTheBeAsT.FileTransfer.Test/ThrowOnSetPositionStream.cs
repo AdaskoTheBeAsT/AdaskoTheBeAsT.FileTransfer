@@ -16,10 +16,7 @@ internal sealed class ThrowOnSetPositionStream : Stream
         get => _position;
         set
         {
-            if (ThrowOnPositionSet)
-            {
-                throw new ObjectDisposedException(nameof(ThrowOnSetPositionStream));
-            }
+            ObjectDisposedException.ThrowIf(ThrowOnPositionSet, this);
 
             _position = value;
         }
