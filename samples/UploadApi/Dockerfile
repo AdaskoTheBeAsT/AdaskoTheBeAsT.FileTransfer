@@ -18,7 +18,9 @@ RUN dotnet publish samples/UploadApi/UploadApi.csproj \
 FROM ${BASE_IMAGE}
 WORKDIR /app
 COPY --from=build /out .
-RUN mkdir -p /uploads && chown "$APP_UID" /uploads && chmod 700 /uploads
+RUN mkdir -p /uploads /staging /data/staging /data/intermediate /data/final /data/keys \
+    && chown -R "$APP_UID" /uploads /staging /data \
+    && chmod 700 /uploads /staging /data /data/staging /data/intermediate /data/final /data/keys
 ENV ASPNETCORE_HTTP_PORTS=8080 \
     Uploads__DataRoot=/uploads
 EXPOSE 8080

@@ -1,0 +1,31 @@
+{
+  "name": "demo-vue",
+  "projectType": "application",
+  "sourceRoot": "apps/vue",
+  "implicitDependencies": [
+    "upload-vue",
+    "upload-core"
+  ],
+  "targets": {
+    "build": {
+      "executor": "nx:run-commands",
+      "options": {
+        "commands": [
+          "vue-tsc -p apps/vue/tsconfig.json --noEmit",
+          "vite build --config vite.config.ts --mode vue"
+        ],
+        "parallel": false
+      },
+      "outputs": [
+        "{workspaceRoot}/dist/vue"
+      ]
+    },
+    "serve": {
+      "dependsOn": [
+        "build"
+      ],
+      "continuous": true,
+      "command": "vite preview --config vite.config.ts --mode vue --port 4202"
+    }
+  }
+}

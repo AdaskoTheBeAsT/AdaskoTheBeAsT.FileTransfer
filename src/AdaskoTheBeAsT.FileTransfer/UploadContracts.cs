@@ -131,6 +131,10 @@ public sealed record ValidatedUpload(
     bool? ExtensionMatchesMimeType = null,
     string? Sha256 = null)
 {
+    /// <summary>Per-detector MIME inspection outcomes recorded during validation.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<UploadMimeDetectorOutcome>? MimeDetectors { get; init; }
+
     /// <summary>Structured scan findings and engine metadata when the configured scanner implements <see cref="IDetailedUploadScanner"/>.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public UploadScanResult? ScanResult { get; init; }
@@ -186,6 +190,9 @@ public sealed class UploadRejectedException(
     : Exception(message, innerException)
 {
     public UploadError Error { get; } = error;
+
+    /// <summary>Per-detector MIME inspection outcomes when rejection originated from MIME validation.</summary>
+    public IReadOnlyList<UploadMimeDetectorOutcome>? MimeDetectors { get; init; }
 
     /// <summary>Structured scan findings when rejection originated from an <see cref="IDetailedUploadScanner"/>.</summary>
     public UploadScanResult? ScanResult { get; init; }

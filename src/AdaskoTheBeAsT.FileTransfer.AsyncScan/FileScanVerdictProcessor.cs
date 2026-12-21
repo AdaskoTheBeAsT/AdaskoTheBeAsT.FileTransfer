@@ -110,6 +110,8 @@ public sealed class FileScanVerdictProcessor(
 
         var progress = _progressNotifier?.ForUser(updatedJob.OwnerId, updatedJob.JobId);
 
+        await ReportVerdictScannerProgressAsync(progress, state.FileNumber, result).ConfigureAwait(false);
+
         if (state.TransitionedTerminal is not null)
         {
             return await FinalizeTerminalVerdictAsync(state.TransitionedTerminal, progress, startTs)
@@ -151,6 +153,7 @@ public sealed class FileScanVerdictProcessor(
         }
 
         state.ObjectFound = true;
+        state.FileNumber = fileIndex + 1;
         var targetFile = current.Files[fileIndex];
         var evaluation = _verdictEvaluator.Evaluate(current, targetFile, result);
         var nextFiles = ReplaceEvaluatedFile(current.Files, fileIndex, targetFile, evaluation);
@@ -271,15 +274,105 @@ public sealed class FileScanVerdictProcessor(
         return isRejected ? VerdictProcessingOutcome.Rejected : VerdictProcessingOutcome.Failed;
     }
 
+    private static async ValueTask ReportVerdictScannerProgressAsync(
+        IUploadProgress? progress,
+        int fileNumber,
+        ScanJobResult result)
+    {
+        if (progress is not IUploadScannerProgress || fileNumber <= 0)
+        {
+            return;
+        }
+
+        if (result.Engines.Count == 0)
+        {
+            var verdict = MapExternalVerdict(result.Verdict);
+            await UploadPipeline.ReportScannerAsync(
+                progress,
+                new UploadScannerProgress(
+                    fileNumber,
+                    "filescan",
+                    UploadComponentProgressHelper.MapTerminalStatus(verdict),
+                    verdict,
+                    Detail: result.GetEngineVersionsSummary(),
+                    Error: result.ErrorMessage),
+                CancellationToken.None).ConfigureAwait(false);
+            return;
+        }
+
+        for (var i = 0; i < result.Engines.Count; i++)
+        {
+            await ReportEngineResultProgressAsync(progress, fileNumber, result.Engines[i], i).ConfigureAwait(false);
+        }
+    }
+
+    private static async ValueTask ReportEngineResultProgressAsync(
+        IUploadProgress progress,
+        int fileNumber,
+        ScanEngineResult engine,
+        int index)
+    {
+        if (engine.SubResults is { Count: > 0 } subResults)
+        {
+            for (var i = 0; i < subResults.Count; i++)
+            {
+                await ReportEngineResultProgressAsync(progress, fileNumber, subResults[i], i).ConfigureAwait(false);
+            }
+
+            return;
+        }
+
+        var scannerName = string.IsNullOrWhiteSpace(engine.EngineName) ? $"engine-{index}" : engine.EngineName.Trim();
+        var verdict = MapExternalVerdict(engine.Verdict);
+        string? detail = null;
+        if (engine.Findings is { Count: > 0 } findings)
+        {
+            var labels = new string[findings.Count];
+            for (var i = 0; i < findings.Count; i++)
+            {
+                var finding = findings[i];
+                labels[i] = string.IsNullOrWhiteSpace(finding.EngineName)
+                    ? finding.Identifier
+                    : $"{finding.EngineName}:{finding.Identifier}";
+            }
+
+            detail = string.Join(", ", labels);
+        }
+
+        await UploadPipeline.ReportScannerAsync(
+            progress,
+            new UploadScannerProgress(
+                fileNumber,
+                scannerName,
+                UploadComponentProgressHelper.MapTerminalStatus(verdict),
+                verdict,
+                Detail: detail,
+                Error: engine.ErrorMessage,
+                DurationMilliseconds: engine.Duration > TimeSpan.Zero ? engine.Duration.TotalMilliseconds : null,
+                RulesOrDatabaseVersion: engine.RulesOrDatabaseVersion),
+            CancellationToken.None).ConfigureAwait(false);
+    }
+
+    private static FileTransferScanVerdict MapExternalVerdict(AdaskoTheBeAsT.FileScan.Contracts.ScanVerdict verdict) =>
+        verdict switch
+        {
+            AdaskoTheBeAsT.FileScan.Contracts.ScanVerdict.Clean => FileTransferScanVerdict.Clean,
+            AdaskoTheBeAsT.FileScan.Contracts.ScanVerdict.Infected => FileTransferScanVerdict.Infected,
+            AdaskoTheBeAsT.FileScan.Contracts.ScanVerdict.Incomplete => FileTransferScanVerdict.Incomplete,
+            _ => FileTransferScanVerdict.Unavailable,
+        };
+
     private sealed class VerdictTransitionState
     {
         public bool ObjectFound { get; set; }
+        public int FileNumber { get; set; }
         public bool WonPromotion { get; set; }
         public UploadJob? TransitionedTerminal { get; set; }
 
         public void Reset()
         {
             ObjectFound = false;
+            FileNumber = 0;
             WonPromotion = false;
             TransitionedTerminal = null;
         }

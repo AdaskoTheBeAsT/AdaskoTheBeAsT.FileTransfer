@@ -17,6 +17,9 @@ internal sealed class ApiNoCacheMiddleware(RequestDelegate next)
         var path = context.Request.Path;
         if (path.StartsWithSegments("/uploads", StringComparison.OrdinalIgnoreCase)
             || path.StartsWithSegments("/demo", StringComparison.OrdinalIgnoreCase)
+            || path.StartsWithSegments("/auth", StringComparison.OrdinalIgnoreCase)
+            || path.StartsWithSegments("/signin-oidc", StringComparison.OrdinalIgnoreCase)
+            || path.StartsWithSegments("/signout-callback-oidc", StringComparison.OrdinalIgnoreCase)
             || path.StartsWithSegments("/health", StringComparison.OrdinalIgnoreCase))
         {
             context.Response.OnStarting(

@@ -10,14 +10,14 @@
                 <Directory Recursive="true">test</Directory>
             </IncludeDirectories>
             <Include>
-                <!-- instrument all managed modules by default -->
-                <ModulePath>(?i)(^|.*[\\/])adaskothebeast\.[^\\/]*\.(dll|exe)$</ModulePath>
+                <!-- instrument only this repository's FileTransfer assemblies -->
+                <ModulePath>(?i)(^|.*[\\/])adaskothebeast\.filetransfer(\.[^\\/]*)?\.(dll|exe)$</ModulePath>
             </Include>
             <Exclude>
                 <!-- exclude test assemblies -->
                 <ModulePath>(?i)(^|.*[\\/])[^\\/]*\.(test|tests|integrationtest|integrationtests)\.(dll|exe)$</ModulePath>
-                <!-- exclude sample and frontend assemblies -->
-                <ModulePath>(?i)(^|.*[\\/])(samples|frontend)[\\/].*</ModulePath>
+                <!-- exclude sample, frontend, and inspiration assemblies -->
+                <ModulePath>(?i)(^|.*[\\/])(samples|frontend|inspiration)[\\/].*</ModulePath>
             </Exclude>
         </ModulePaths>
 
@@ -25,6 +25,8 @@
             <Exclude>
                 <Source>(?i)(^|.*[\\/])samples[\\/].*</Source>
                 <Source>(?i)(^|.*[\\/])frontend[\\/].*</Source>
+                <Source>(?i)(^|.*[\\/])inspiration[\\/].*</Source>
+                <Source>(?i)(^|.*[\\/])obj[\\/].*</Source>
             </Exclude>
         </Sources>
 

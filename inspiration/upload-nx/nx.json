@@ -1,0 +1,7 @@
+{
+  "$schema": "./node_modules/nx/schemas/nx-schema.json",
+  "targetDefaults": {
+    "typecheck": { "cache": true, "inputs": ["default", "^default", "{workspaceRoot}/tsconfig.base.json"] },
+    "build": { "cache": true, "dependsOn": ["^typecheck"], "inputs": ["default", "^default", "{workspaceRoot}/tsconfig.base.json", "{workspaceRoot}/vite.config.ts"] }
+  }
+}

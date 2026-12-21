@@ -1,0 +1,23 @@
+{
+  "name": "ui-cards",
+  "$schema": "../../node_modules/nx/schemas/project-schema.json",
+  "sourceRoot": "apps/ui-cards/src",
+  "projectType": "application",
+  "tags": [
+    "scope:app",
+    "type:app"
+  ],
+  "targets": {
+    "compress": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "dependsOn": [
+        "build"
+      ],
+      "options": {
+        "command": "node compress.js ui-cards",
+        "cwd": "."
+      }
+    }
+  }
+}

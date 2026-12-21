@@ -1,9 +1,0 @@
-{
-  "extends": "../../tsconfig.json",
-  "compilerOptions": {
-    "types": [],
-    "paths": { "@adaskothebeast/angular/upload": ["../../libs/angular/upload/src/public-api.ts"] }
-  },
-  "angularCompilerOptions": { "strictTemplates": true },
-  "include": ["src"]
-}

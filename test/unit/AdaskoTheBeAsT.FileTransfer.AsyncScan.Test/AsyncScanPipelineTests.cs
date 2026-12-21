@@ -708,6 +708,87 @@ public sealed class AsyncScanPipelineTests : IDisposable
         stages.Should().Contain(UploadStage.Completed);
     }
 
+    [Fact]
+    public async Task FileScanVerdictProcessor_EmitsPerEngineScannerProgressUpdatesAsync()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        var scannerEvents = new List<UploadScannerProgress>();
+        var sink = new Mock<IUploadScannerProgress>(MockBehavior.Strict);
+        sink.Setup(s => s.ReportAsync(It.IsAny<UploadProgress>(), It.IsAny<CancellationToken>()))
+            .Returns(ValueTask.CompletedTask);
+        sink.Setup(s => s.ReportScannerAsync(It.IsAny<UploadScannerProgress>(), It.IsAny<CancellationToken>()))
+            .Callback<UploadScannerProgress, CancellationToken>((p, _) => scannerEvents.Add(p))
+            .Returns(ValueTask.CompletedTask);
+        var notifier = new Mock<IUploadProgressNotifier>(MockBehavior.Strict);
+        notifier.Setup(n => n.ForUser("alice", It.IsAny<Guid>())).Returns(sink.Object);
+
+        var store = new InMemoryUploadJobStore();
+        var quarantine = new MemoryDualStorage();
+        var destination = new MemoryDualStorage();
+        var payload = Encoding.UTF8.GetBytes("per-engine-progress-check");
+        quarantine.Seed("q-eng", "v1", payload);
+
+        var services = new ServiceCollection();
+        services.AddSingleton<IUploadJobStore>(store);
+        services.AddSingleton<IUploadProgressNotifier>(notifier.Object);
+        services.AddKeyedSingleton<IUploadStorage>("quarantine", quarantine);
+        services.AddKeyedSingleton<IDownloadStorage>("quarantine", quarantine);
+        services.AddKeyedSingleton<IUploadStorage>("final", destination);
+        services.AddFileScanVerdictProcessor();
+        await using var sp = services.BuildServiceProvider();
+
+        var job = CreateJob(
+            Guid.NewGuid(),
+            UploadJobMode.CloudAsync,
+            "q-eng",
+            "v1",
+            payload.Length,
+            expectedEngineCount: 2);
+        await store.CreateAsync(job, ct);
+
+        var processor = sp.GetRequiredService<IFileScanVerdictProcessor>();
+        await processor.ProcessVerdictAsync(
+            new ScanJobResult
+            {
+                JobId = job.JobId.ToString("D"),
+                StoreName = "quarantine",
+                ObjectKey = "q-eng",
+                ScannedVersion = "v1",
+                ScannedBytes = payload.Length,
+                Verdict = FileScanVerdict.Clean,
+                Engines = [new ScanEngineResult("clamav", FileScanVerdict.Clean, payload.Length, "1.4", "27500", [], Duration: TimeSpan.FromMilliseconds(12))],
+                CompletedAtUtc = DateTimeOffset.UtcNow,
+            },
+            ct);
+
+        await processor.ProcessVerdictAsync(
+            new ScanJobResult
+            {
+                JobId = job.JobId.ToString("D"),
+                StoreName = "quarantine",
+                ObjectKey = "q-eng",
+                ScannedVersion = "v1",
+                ScannedBytes = payload.Length,
+                Verdict = FileScanVerdict.Clean,
+                Engines = [new ScanEngineResult("yarax", FileScanVerdict.Clean, payload.Length, "0.14", "rules-42", [], Duration: TimeSpan.FromMilliseconds(5))],
+                CompletedAtUtc = DateTimeOffset.UtcNow,
+            },
+            ct);
+
+        scannerEvents.Should().Contain(e =>
+            e.FileNumber == 1
+            && e.ScannerName == "clamav"
+            && e.Status == UploadScannerStatus.Completed
+            && e.Verdict == FileTransferScanVerdict.Clean
+            && e.RulesOrDatabaseVersion == "27500");
+        scannerEvents.Should().Contain(e =>
+            e.FileNumber == 1
+            && e.ScannerName == "yarax"
+            && e.Status == UploadScannerStatus.Completed
+            && e.Verdict == FileTransferScanVerdict.Clean
+            && e.RulesOrDatabaseVersion == "rules-42");
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(_root))

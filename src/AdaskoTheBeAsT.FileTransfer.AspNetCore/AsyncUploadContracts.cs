@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Globalization;
+using System.Text.Json.Serialization;
 using System.Threading.Channels;
 using AdaskoTheBeAsT.FileTransfer.DependencyInjection;
 using Microsoft.AspNetCore.Http;
@@ -143,7 +144,14 @@ public sealed record UploadJobFileStatusDto(
     string? DestinationId,
     string? DestinationVersion,
     string? Verdict,
-    string? ScannerDetail);
+    string? ScannerDetail)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<UploadMimeDetectorOutcome>? MimeDetectors { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyDictionary<string, string>? EngineVerdicts { get; init; }
+}
 
 public sealed record AsyncUploadAcceptedResponse(
     Guid JobId,
@@ -446,23 +454,6 @@ public sealed class DefaultUploadJobRuntimeServices(
     public TimeProvider TimeProvider { get; } = timeProvider ?? TimeProvider.System;
 }
 
-internal sealed class NullUploadProgress : IUploadFileProgress, IUploadStorageProgress
-{
-    public static NullUploadProgress Instance { get; } = new();
-
-    public ValueTask ReportAsync(
-        UploadProgress progress,
-        CancellationToken cancellationToken) => ValueTask.CompletedTask;
-
-    public ValueTask ReportFileAsync(
-        UploadFileProgress progress,
-        CancellationToken cancellationToken) => ValueTask.CompletedTask;
-
-    public ValueTask ReportStorageTargetAsync(
-        UploadStorageTargetProgress progress,
-        CancellationToken cancellationToken) => ValueTask.CompletedTask;
-}
-
 internal static class UploadJobHttpMapper
 {
     public static bool TryParseUploadId(
@@ -525,6 +516,16 @@ internal static class UploadJobHttpMapper
         for (var i = 0; i < files.Count; i++)
         {
             var f = files[i];
+            Dictionary<string, string>? engineVerdicts = null;
+            if (f.EngineVerdicts is { Count: > 0 })
+            {
+                engineVerdicts = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var entry in f.EngineVerdicts)
+                {
+                    engineVerdicts[entry.Key] = entry.Value.ToString();
+                }
+            }
+
             mapped[i] = new UploadJobFileStatusDto(
                 Key: f.File.Key,
                 FileName: f.File.Original.FileName,
@@ -535,7 +536,11 @@ internal static class UploadJobHttpMapper
                 DestinationId: f.DestinationReceipt?.Id,
                 DestinationVersion: f.DestinationReceipt?.Version,
                 Verdict: f.Verdict?.ToString(),
-                ScannerDetail: f.ScannerDetail);
+                ScannerDetail: f.ScannerDetail)
+            {
+                MimeDetectors = f.File.MimeDetectors,
+                EngineVerdicts = engineVerdicts,
+            };
         }
 
         return mapped;

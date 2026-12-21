@@ -10,13 +10,14 @@ public sealed class CorsSettings
 
     public bool AllowCredentials { get; set; }
 
-    public IList<string> AllowedMethods { get; set; } = ["GET", "POST"];
+    public IList<string> AllowedMethods { get; set; } = ["GET", "POST", "DELETE"];
 
     public IList<string> AllowedHeaders { get; set; } =
     [
         "Authorization",
         "Content-Type",
         "X-Correlation-ID",
+        "X-CSRF",
         "X-Upload-Id",
         "X-Upload-Manifest",
         "X-Upload-Demo",

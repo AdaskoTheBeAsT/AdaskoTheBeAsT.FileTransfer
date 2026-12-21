@@ -39,7 +39,7 @@ internal sealed class HttpUploadExecutor : IHttpUploadExecutor
         var effective = pipeline.EffectiveLimits(configured);
         source.ConfigureRequest(context, effective);
 
-        var rawProgress = progress ?? TryCreateSignalRProgress(context, services);
+        var rawProgress = progress ?? TryCreateProgress(context, services);
         var pipelineProgress = rawProgress is null ? null : source.CreateProgress(context, rawProgress);
         var sourceProgress = pipelineProgress ?? NullUploadProgress.Instance;
 
@@ -60,7 +60,7 @@ internal sealed class HttpUploadExecutor : IHttpUploadExecutor
             token).ConfigureAwait(false);
     }
 
-    private static IUploadProgress? TryCreateSignalRProgress(
+    private static IUploadProgress? TryCreateProgress(
         HttpContext context,
         IServiceProvider services)
     {

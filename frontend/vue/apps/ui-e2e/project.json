@@ -1,0 +1,10 @@
+{
+  "name": "ui-e2e",
+  "$schema": "../../node_modules/nx/schemas/project-schema.json",
+  "projectType": "application",
+  "sourceRoot": "apps/ui-e2e/src",
+  "implicitDependencies": [
+    "ui-list"
+  ],
+  "targets": {}
+}

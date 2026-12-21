@@ -450,3 +450,13 @@ coverage-intermediate/
 /docs/plan-2026-12-10.md
 /docs/plan-2026-12-12-publish.md
 /docs/plan-2026-12-12.md
+
+# Local Docker / Entra ID configuration, secrets, and host-mounted file stores
+.env
+.env.*
+!.env.example
+secrets/*
+!secrets/README.md
+local-stores/
+
+/docs/plan-2026-12-17.md

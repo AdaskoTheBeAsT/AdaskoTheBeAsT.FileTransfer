@@ -13,27 +13,15 @@ public static class UploadEndpoints
 {
     private static readonly string[] DownloadHttpMethods = [HttpMethods.Get, HttpMethods.Head];
 
-    /// <summary>Registers the shared HTTP upload/download executors and SignalR progress services.</summary>
+    /// <summary>Registers the shared HTTP upload/download executors and composite progress notifier facade.</summary>
     public static IServiceCollection AddUploadEndpoints(this IServiceCollection services)
     {
         ArgumentNullException.ThrowIfNull(services);
         services.AddLogging();
-        services.AddSignalR();
-        services.TryAddSingleton<SignalRUploadProgress>();
-        services.TryAddSingleton<IUploadProgressNotifier>(sp => sp.GetRequiredService<SignalRUploadProgress>());
+        services.TryAddSingleton<IUploadProgressNotifier, CompositeUploadProgressNotifier>();
         services.TryAddSingleton<IHttpUploadExecutor, HttpUploadExecutor>();
         services.TryAddSingleton<IHttpDownloadExecutor, HttpDownloadExecutor>();
         return services;
-    }
-
-    /// <summary>Maps the authenticated SignalR progress hub.</summary>
-    public static HubEndpointConventionBuilder MapUploadProgress(
-        this IEndpointRouteBuilder endpoints,
-        string pattern)
-    {
-        ArgumentNullException.ThrowIfNull(endpoints);
-        ArgumentException.ThrowIfNullOrWhiteSpace(pattern);
-        return endpoints.MapHub<UploadProgressHub>(pattern, options => options.CloseOnAuthenticationExpiration = true);
     }
 
     /// <summary>Maps an upload endpoint wiring one named source, one named pipeline, and one named storage target.</summary>
@@ -79,7 +67,7 @@ public static class UploadEndpoints
             async (
                 HttpContext context,
                 IHttpUploadExecutor executor,
-                IUploadProgressNotifier signalR) =>
+                IUploadProgressNotifier progressNotifier) =>
             {
                 if (context.User.FindFirstValue(ClaimTypes.NameIdentifier) is not { Length: > 0 } userId)
                 {
@@ -97,7 +85,7 @@ public static class UploadEndpoints
                     var result = await executor.ExecuteAsync(
                         context,
                         executionOptions,
-                        signalR.ForUser(userId, id),
+                        progressNotifier.ForUser(userId, id),
                         context.RequestAborted).ConfigureAwait(false);
                     return Results.Ok(result);
                 }

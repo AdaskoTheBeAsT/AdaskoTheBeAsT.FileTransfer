@@ -10,9 +10,10 @@ namespace AdaskoTheBeAsT.FileTransfer.Scanner.FileScan;
 /// Scans staged upload streams or cloud storage references via the unified Layer 2
 /// <see cref="IFileScanScannerClient"/> (<c>AdaskoTheBeAsT.FileScan.Client.Http</c>).
 /// </summary>
-public sealed class FileScanUploadScanner : IStagedUploadScanner, IDetailedUploadScanner, IDisposable
+public sealed class FileScanUploadScanner
+    : IStagedUploadScanner, IProgressReportingUploadScanner, INamedUploadScanner, IDisposable
 {
-    private const string ScannerName = "FileScan.Http";
+    private const string DefaultScannerName = "FileScan.Http";
     private readonly IFileScanScannerClient _client;
     private readonly ServiceProvider? _ownedServiceProvider;
     private readonly TimeSpan _timeout;
@@ -70,6 +71,9 @@ public sealed class FileScanUploadScanner : IStagedUploadScanner, IDetailedUploa
     }
 
     /// <inheritdoc />
+    public string ScannerName => DefaultScannerName;
+
+    /// <inheritdoc />
     public long MaximumFileBytes { get; }
 
     /// <inheritdoc />
@@ -80,9 +84,17 @@ public sealed class FileScanUploadScanner : IStagedUploadScanner, IDetailedUploa
         (await ScanDetailedAsync(source, length, cancellationToken).ConfigureAwait(false)).Verdict;
 
     /// <inheritdoc />
+    public Task<UploadScanResult> ScanDetailedAsync(
+        Stream source,
+        long length,
+        CancellationToken cancellationToken) =>
+        ScanDetailedAsync(source, length, progressCallback: null, cancellationToken);
+
+    /// <inheritdoc />
     public async Task<UploadScanResult> ScanDetailedAsync(
         Stream source,
         long length,
+        Func<UploadScannerProgressUpdate, CancellationToken, ValueTask>? progressCallback,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -90,14 +102,29 @@ public sealed class FileScanUploadScanner : IStagedUploadScanner, IDetailedUploa
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         var started = Stopwatch.GetTimestamp();
 
+        if (progressCallback is not null)
+        {
+            await UploadComponentProgressHelper.InvokeCallbackSafelyAsync(
+                progressCallback,
+                new UploadScannerProgressUpdate(DefaultScannerName, UploadScannerStatus.InProgress),
+                cancellationToken).ConfigureAwait(false);
+        }
+
+        UploadScanResult detailed;
         if (length <= 0 || length > MaximumFileBytes)
         {
-            return new UploadScanResult(
+            detailed = new UploadScanResult(
                 TransferScanVerdict.Incomplete,
-                ScannerName,
+                DefaultScannerName,
                 0,
                 Duration: Stopwatch.GetElapsedTime(started),
                 ErrorMessage: "Payload length is out of allowed scanner bounds.");
+            await UploadComponentProgressHelper.ReportScanResultUpdatesAsync(
+                DefaultScannerName,
+                detailed,
+                progressCallback,
+                cancellationToken).ConfigureAwait(false);
+            return detailed;
         }
 
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -112,17 +139,24 @@ public sealed class FileScanUploadScanner : IStagedUploadScanner, IDetailedUploa
                     options: _scanOptions,
                     cancellationToken: token)
                 .ConfigureAwait(false);
-            return FileScanVerdictMapper.MapStreamDetailedResult(result, length, Stopwatch.GetElapsedTime(started));
+            detailed = FileScanVerdictMapper.MapStreamDetailedResult(result, length, Stopwatch.GetElapsedTime(started));
         }
         catch (Exception error)
         {
             var verdict = FileScanVerdictMapper.MapTransportException(error, cancellationToken);
-            return FileScanVerdictMapper.CreateExceptionDetailedResult(
-                ScannerName,
+            detailed = FileScanVerdictMapper.CreateExceptionDetailedResult(
+                DefaultScannerName,
                 verdict,
                 error,
                 Stopwatch.GetElapsedTime(started));
         }
+
+        await UploadComponentProgressHelper.ReportScanResultUpdatesAsync(
+            DefaultScannerName,
+            detailed,
+            progressCallback,
+            cancellationToken).ConfigureAwait(false);
+        return detailed;
     }
 
     /// <inheritdoc />
@@ -132,8 +166,15 @@ public sealed class FileScanUploadScanner : IStagedUploadScanner, IDetailedUploa
         (await ScanStagedFileDetailedAsync(file, cancellationToken).ConfigureAwait(false)).Verdict;
 
     /// <inheritdoc />
+    public Task<UploadScanResult> ScanStagedFileDetailedAsync(
+        StagedScanFile file,
+        CancellationToken cancellationToken) =>
+        ScanStagedFileDetailedAsync(file, progressCallback: null, cancellationToken);
+
+    /// <inheritdoc />
     public async Task<UploadScanResult> ScanStagedFileDetailedAsync(
         StagedScanFile file,
+        Func<UploadScannerProgressUpdate, CancellationToken, ValueTask>? progressCallback,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -143,23 +184,51 @@ public sealed class FileScanUploadScanner : IStagedUploadScanner, IDetailedUploa
 
         if (file.Length <= 0 || file.Length > MaximumFileBytes)
         {
-            return new UploadScanResult(
+            if (progressCallback is not null)
+            {
+                await UploadComponentProgressHelper.InvokeCallbackSafelyAsync(
+                    progressCallback,
+                    new UploadScannerProgressUpdate(DefaultScannerName, UploadScannerStatus.InProgress),
+                    cancellationToken).ConfigureAwait(false);
+            }
+
+            var boundsResult = new UploadScanResult(
                 TransferScanVerdict.Incomplete,
-                ScannerName,
+                DefaultScannerName,
                 0,
                 Duration: Stopwatch.GetElapsedTime(started),
                 ErrorMessage: "Payload length is out of allowed scanner bounds.");
+            await UploadComponentProgressHelper.ReportScanResultUpdatesAsync(
+                DefaultScannerName,
+                boundsResult,
+                progressCallback,
+                cancellationToken).ConfigureAwait(false);
+            return boundsResult;
         }
 
         if (_stagedStoreName is not null)
         {
-            return await ScanReferenceDetailedAsync(
+            if (progressCallback is not null)
+            {
+                await UploadComponentProgressHelper.InvokeCallbackSafelyAsync(
+                    progressCallback,
+                    new UploadScannerProgressUpdate(DefaultScannerName, UploadScannerStatus.InProgress),
+                    cancellationToken).ConfigureAwait(false);
+            }
+
+            var referenceResult = await ScanReferenceDetailedAsync(
                     _stagedStoreName,
                     file.RelativePath,
                     expectedVersion: null,
                     expectedLength: file.Length,
                     cancellationToken: cancellationToken)
                 .ConfigureAwait(false);
+            await UploadComponentProgressHelper.ReportScanResultUpdatesAsync(
+                DefaultScannerName,
+                referenceResult,
+                progressCallback,
+                cancellationToken).ConfigureAwait(false);
+            return referenceResult;
         }
 
         await using var stream = new FileStream(
@@ -169,7 +238,7 @@ public sealed class FileScanUploadScanner : IStagedUploadScanner, IDetailedUploa
             FileShare.Read,
             4096,
             FileOptions.Asynchronous | FileOptions.SequentialScan);
-        return await ScanDetailedAsync(stream, file.Length, cancellationToken).ConfigureAwait(false);
+        return await ScanDetailedAsync(stream, file.Length, progressCallback, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -209,7 +278,7 @@ public sealed class FileScanUploadScanner : IStagedUploadScanner, IDetailedUploa
         {
             return new UploadScanResult(
                 TransferScanVerdict.Incomplete,
-                ScannerName,
+                DefaultScannerName,
                 0,
                 Duration: Stopwatch.GetElapsedTime(started),
                 ErrorMessage: "Expected length is out of allowed scanner bounds.");
@@ -242,7 +311,7 @@ public sealed class FileScanUploadScanner : IStagedUploadScanner, IDetailedUploa
         {
             var verdict = FileScanVerdictMapper.MapTransportException(error, cancellationToken);
             return FileScanVerdictMapper.CreateExceptionDetailedResult(
-                ScannerName,
+                DefaultScannerName,
                 verdict,
                 error,
                 Stopwatch.GetElapsedTime(started));

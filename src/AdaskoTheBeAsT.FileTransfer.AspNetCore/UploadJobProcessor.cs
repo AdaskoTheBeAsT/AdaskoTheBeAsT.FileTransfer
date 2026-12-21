@@ -164,6 +164,8 @@ public sealed class DefaultUploadJobProcessor(
                 scanner,
                 quarantineDownload,
                 item,
+                fileNumber,
+                progress,
                 token).ConfigureAwait(false);
 
             scannedFiles.Add(
@@ -349,6 +351,8 @@ public sealed class DefaultUploadJobProcessor(
             IUploadScanner scanner,
             IDownloadStorage? quarantineDownload,
             UploadJobFile item,
+            int fileNumber,
+            IUploadProgress? progress,
             CancellationToken cancellationToken)
     {
         if (quarantineDownload is null)
@@ -372,43 +376,35 @@ public sealed class DefaultUploadJobProcessor(
             return (ScanVerdict.Incomplete, "Quarantine file length mismatch.", null);
         }
 
-        if (scanner is IDetailedUploadScanner detailedScanner)
-        {
-            var detailed = await detailedScanner
-                .ScanDetailedAsync(download.Content, item.File.Length, cancellationToken)
-                .ConfigureAwait(false);
-            var detailedVerdict = detailed?.Verdict ?? ScanVerdict.Unavailable;
-            FileTransferTelemetry.RecordScan(
-                scanner.GetType().Name,
-                "quarantine_stream",
-                detailedVerdict,
-                Stopwatch.GetElapsedTime(scanStart).TotalMilliseconds);
-
-            Dictionary<string, ScanVerdict>? engineMap = null;
-            var engines = detailed?.EffectiveEngines;
-            if (engines is { Count: > 0 })
-            {
-                engineMap = new Dictionary<string, ScanVerdict>(StringComparer.OrdinalIgnoreCase);
-                for (var i = 0; i < engines.Count; i++)
-                {
-                    if (!string.IsNullOrWhiteSpace(engines[i].EngineName))
-                    {
-                        engineMap[engines[i].EngineName] = engines[i].Verdict;
-                    }
-                }
-            }
-
-            return (detailedVerdict, detailed?.FormatSummary(), engineMap is { Count: > 0 } ? engineMap : null);
-        }
-
-        var verdict = await scanner.ScanAsync(download.Content, item.File.Length, cancellationToken)
+        var (verdict, detailed) = await UploadComponentProgressHelper
+            .ScanStreamWithProgressAsync(scanner, download.Content, item.File.Length, fileNumber, progress, cancellationToken)
             .ConfigureAwait(false);
         FileTransferTelemetry.RecordScan(
             scanner.GetType().Name,
             "quarantine_stream",
             verdict,
             Stopwatch.GetElapsedTime(scanStart).TotalMilliseconds);
-        return (verdict, null, null);
+
+        if (detailed is null)
+        {
+            return (verdict, null, null);
+        }
+
+        Dictionary<string, ScanVerdict>? engineMap = null;
+        var engines = detailed.EffectiveEngines;
+        if (engines.Count > 0)
+        {
+            engineMap = new Dictionary<string, ScanVerdict>(StringComparer.OrdinalIgnoreCase);
+            for (var i = 0; i < engines.Count; i++)
+            {
+                if (!string.IsNullOrWhiteSpace(engines[i].EngineName))
+                {
+                    engineMap[engines[i].EngineName] = engines[i].Verdict;
+                }
+            }
+        }
+
+        return (verdict, detailed.FormatSummary(), engineMap is { Count: > 0 } ? engineMap : null);
     }
 
     private async Task HandleNonCleanJobAsync(

@@ -49,7 +49,9 @@ builder.Services.AddFileTransfer(ft => ft
 
 var app = builder.Build();
 
-app.MapUploadProgress("/hubs/uploads").RequireAuthorization("upload");
+// Optional live progress endpoints (install Notification.Sse and/or Notification.SignalR):
+// app.MapSseUploadNotifications("/events/uploads", "upload").DisableRequestTimeout();
+// app.MapSignalRUploadNotifications("/hubs/uploads").RequireAuthorization("upload").DisableRequestTimeout();
 
 app.MapAsyncValidatedUpload("/uploads/async", o =>
 {
@@ -316,7 +318,7 @@ All async, promotion, dispatch, verdict, and storage-event components follow SRP
 | `IUploadJobProcessor` | Executes single Mode 2A scan-and-promote lifecycle (`DefaultUploadJobProcessor`), keeping `UploadProcessingWorker` focused purely on hosting/concurrency/recovery. |
 | `IUploadPromotionStrategy` | Pluggable OCP promotion strategies (`TagInPlacePromotionStrategy`, `ServerSideCopyPromotionStrategy`, plus streaming TOCTOU fallback) resolved via `IUploadPromotionService`. |
 | `IStorageCapabilityProvider` / `StorageCapabilityResolver` | Capability discovery across storage decorators/adapters without concrete downcasts (`IServerSideCopyStorage`, `IObjectTagStorage`, `IPresignedUploadStorage`). |
-| `IUploadProgressNotifier` | DIP progress abstraction implemented by `SignalRUploadProgress` (no direct `IHubContext` fallback inside executors or Tus handlers). |
+| `IUploadProgressNotifier` / `IUploadProgressTransport` | DIP progress facade (`CompositeUploadProgressNotifier`) fanning out across any registered `IUploadProgressTransport` (`Notification.Sse`, `Notification.SignalR`, or custom transports; defaults to `NullUploadProgress.Instance` when none registered). |
 | `IQuarantineCleanupService` / `IUploadJobEventNotifier` | Shared best-effort quarantine rollback and domain-event notification helpers reused across Mode 2A, Mode 2B, Mode 3, and the reaper. |
 | `IVerdictEvaluator` / `IFileScanVerdictProcessor` | Pure multi-engine quorum and TOCTOU verdict evaluator (`DefaultVerdictEvaluator`) separated from broker/webhook I/O (`FileScanVerdictProcessor`). |
 | `IStorageEventDirectUploadHandler` / `ICompositeStorageEventParser` | Pure Mode 3 event handler (`DefaultStorageEventDirectUploadHandler`) paired with Layer 0's DI-extensible `CompositeStorageEventParser` (register extra `IStorageEventParser` implementations to support custom cloud event envelopes). |

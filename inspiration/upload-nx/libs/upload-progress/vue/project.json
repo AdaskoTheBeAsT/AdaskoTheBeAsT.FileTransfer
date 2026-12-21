@@ -1,0 +1,13 @@
+{
+  "name": "upload-vue",
+  "projectType": "library",
+  "sourceRoot": "libs/upload-progress/vue/src",
+  "implicitDependencies": [
+    "upload-core"
+  ],
+  "targets": {
+    "typecheck": {
+      "command": "vue-tsc -p libs/upload-progress/vue/tsconfig.json --noEmit"
+    }
+  }
+}

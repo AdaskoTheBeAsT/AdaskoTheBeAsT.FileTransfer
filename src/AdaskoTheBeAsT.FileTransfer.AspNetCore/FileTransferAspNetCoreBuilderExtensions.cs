@@ -5,7 +5,7 @@ namespace AdaskoTheBeAsT.FileTransfer.AspNetCore;
 
 public static class FileTransferAspNetCoreBuilderExtensions
 {
-    /// <summary>Registers ASP.NET Core upload execution and SignalR progress services.</summary>
+    /// <summary>Registers ASP.NET Core HTTP upload/download execution and composite progress notifier services.</summary>
     public static IFileTransferBuilder AddAspNetCoreEndpoints(this IFileTransferBuilder builder)
     {
         ArgumentNullException.ThrowIfNull(builder);

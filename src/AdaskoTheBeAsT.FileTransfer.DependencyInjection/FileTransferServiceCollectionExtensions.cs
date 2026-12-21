@@ -1,4 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace AdaskoTheBeAsT.FileTransfer.DependencyInjection;
 
@@ -11,6 +12,7 @@ public static class FileTransferServiceCollectionExtensions
     public static IFileTransferBuilder AddFileTransfer(this IServiceCollection services)
     {
         ArgumentNullException.ThrowIfNull(services);
+        services.TryAddSingleton<IUploadProgressNotifier, CompositeUploadProgressNotifier>();
         var registry = FileTransferRegistry.GetOrAdd(services);
         return new FileTransferBuilder(services, registry);
     }
@@ -24,6 +26,49 @@ public static class FileTransferServiceCollectionExtensions
         ArgumentNullException.ThrowIfNull(configure);
         configure(services.AddFileTransfer());
         return services;
+    }
+
+    /// <summary>Registers a pluggable <see cref="IUploadProgressTransport"/> resolved by type.</summary>
+    public static IServiceCollection AddUploadProgressTransport<TTransport>(this IServiceCollection services)
+        where TTransport : class, IUploadProgressTransport
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        services.TryAddSingleton<IUploadProgressNotifier, CompositeUploadProgressNotifier>();
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IUploadProgressTransport, TTransport>());
+        return services;
+    }
+
+    /// <summary>Registers a pluggable <see cref="IUploadProgressTransport"/> using a factory.</summary>
+    public static IServiceCollection AddUploadProgressTransport(
+        this IServiceCollection services,
+        Func<IServiceProvider, IUploadProgressTransport> factory)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        ArgumentNullException.ThrowIfNull(factory);
+        services.TryAddSingleton<IUploadProgressNotifier, CompositeUploadProgressNotifier>();
+        services.AddSingleton<IUploadProgressTransport>(provider => factory(provider)
+                                                                    ?? throw new InvalidOperationException(
+                                                                        "The upload progress transport factory returned null."));
+        return services;
+    }
+
+    /// <summary>Registers a pluggable <see cref="IUploadProgressTransport"/> resolved by type.</summary>
+    public static IFileTransferBuilder AddUploadProgressTransport<TTransport>(this IFileTransferBuilder builder)
+        where TTransport : class, IUploadProgressTransport
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        builder.Services.AddUploadProgressTransport<TTransport>();
+        return builder;
+    }
+
+    /// <summary>Registers a pluggable <see cref="IUploadProgressTransport"/> using a factory.</summary>
+    public static IFileTransferBuilder AddUploadProgressTransport(
+        this IFileTransferBuilder builder,
+        Func<IServiceProvider, IUploadProgressTransport> factory)
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        builder.Services.AddUploadProgressTransport(factory);
+        return builder;
     }
 
     /// <summary>Registers local disk as a named upload-only target (<see cref="IUploadStorage"/>).</summary>

@@ -1,0 +1,14 @@
+**/node_modules/
+**/dist/
+**/.nx/
+**/.angular/
+**/.reports/
+**/coverage/
+**/playwright-report/
+**/test-results/
+**/.yarn/install-state.gz
+**/.env
+**/.env.*
+**/secrets/
+**/local-stores/
+**/*.log

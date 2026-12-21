@@ -20,10 +20,10 @@ public sealed class CompositeUploadScannerOptions
 /// <summary>
 /// Combines multiple <see cref="IUploadScanner"/> instances sequentially or in parallel.
 /// Every configured scanner must return <see cref="ScanVerdict.Clean"/> for the combined verdict to be clean.
-/// Supports zero-copy staged scanning via <see cref="IStagedUploadScanner"/> and structured findings aggregation
-/// via <see cref="IDetailedUploadScanner"/>.
+/// Supports zero-copy staged scanning via <see cref="IStagedUploadScanner"/>, structured findings aggregation
+/// via <see cref="IDetailedUploadScanner"/>, and live per-scanner progress via <see cref="IProgressReportingUploadScanner"/>.
 /// </summary>
-public sealed class CompositeUploadScanner : IStagedUploadScanner, IDetailedUploadScanner
+public sealed class CompositeUploadScanner : IStagedUploadScanner, IProgressReportingUploadScanner
 {
     private const string CompositeScannerName = "composite";
 
@@ -84,9 +84,17 @@ public sealed class CompositeUploadScanner : IStagedUploadScanner, IDetailedUplo
         (await ScanDetailedAsync(source, length, cancellationToken).ConfigureAwait(false)).Verdict;
 
     /// <inheritdoc />
+    public Task<UploadScanResult> ScanDetailedAsync(
+        Stream source,
+        long length,
+        CancellationToken cancellationToken) =>
+        ScanDetailedAsync(source, length, progressCallback: null, cancellationToken);
+
+    /// <inheritdoc />
     public async Task<UploadScanResult> ScanDetailedAsync(
         Stream source,
         long length,
+        Func<UploadScannerProgressUpdate, CancellationToken, ValueTask>? progressCallback,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -104,8 +112,12 @@ public sealed class CompositeUploadScanner : IStagedUploadScanner, IDetailedUplo
 
         if (_scanners.Length == 1)
         {
-            return await ScanSingleStreamDetailedAsync(_scanners[0], source, length, cancellationToken)
-                .ConfigureAwait(false);
+            return await ScanSingleStreamDetailedAsync(
+                _scanners[0],
+                source,
+                length,
+                progressCallback,
+                cancellationToken).ConfigureAwait(false);
         }
 
         if (!source.CanSeek)
@@ -117,10 +129,12 @@ public sealed class CompositeUploadScanner : IStagedUploadScanner, IDetailedUplo
 
         if (_executionMode == UploadExecutionMode.Parallel)
         {
-            return await ScanParallelDetailedAsync(source, length, started, cancellationToken).ConfigureAwait(false);
+            return await ScanParallelDetailedAsync(source, length, started, progressCallback, cancellationToken)
+                .ConfigureAwait(false);
         }
 
-        return await ScanSequentialDetailedAsync(source, length, started, cancellationToken).ConfigureAwait(false);
+        return await ScanSequentialDetailedAsync(source, length, started, progressCallback, cancellationToken)
+            .ConfigureAwait(false);
     }
 
     /// <inheritdoc />
@@ -130,8 +144,15 @@ public sealed class CompositeUploadScanner : IStagedUploadScanner, IDetailedUplo
         (await ScanStagedFileDetailedAsync(file, cancellationToken).ConfigureAwait(false)).Verdict;
 
     /// <inheritdoc />
+    public Task<UploadScanResult> ScanStagedFileDetailedAsync(
+        StagedScanFile file,
+        CancellationToken cancellationToken) =>
+        ScanStagedFileDetailedAsync(file, progressCallback: null, cancellationToken);
+
+    /// <inheritdoc />
     public async Task<UploadScanResult> ScanStagedFileDetailedAsync(
         StagedScanFile file,
+        Func<UploadScannerProgressUpdate, CancellationToken, ValueTask>? progressCallback,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -149,24 +170,33 @@ public sealed class CompositeUploadScanner : IStagedUploadScanner, IDetailedUplo
 
         if (_scanners.Length == 1)
         {
-            return await ScanSingleStagedDetailedAsync(_scanners[0], file, cancellationToken).ConfigureAwait(false);
+            return await ScanSingleStagedDetailedAsync(
+                _scanners[0],
+                file,
+                progressCallback,
+                cancellationToken).ConfigureAwait(false);
         }
 
         if (_executionMode == UploadExecutionMode.Parallel)
         {
-            return await ScanStagedParallelDetailedAsync(file, started, cancellationToken).ConfigureAwait(false);
+            return await ScanStagedParallelDetailedAsync(file, started, progressCallback, cancellationToken)
+                .ConfigureAwait(false);
         }
 
         var results = new List<UploadScanResult>(_scanners.Length);
         for (var i = 0; i < _scanners.Length; i++)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var result = await ScanSingleStagedDetailedAsync(_scanners[i], file, cancellationToken)
-                .ConfigureAwait(false);
+            var result = await ScanSingleStagedDetailedAsync(
+                _scanners[i],
+                file,
+                progressCallback,
+                cancellationToken).ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
             results.Add(result);
             if (result.Verdict != ScanVerdict.Clean)
             {
+                await EmitSkippedScannersAsync(i + 1, progressCallback, cancellationToken).ConfigureAwait(false);
                 return CombineResults(results, file.Length, Stopwatch.GetElapsedTime(started));
             }
         }
@@ -174,48 +204,181 @@ public sealed class CompositeUploadScanner : IStagedUploadScanner, IDetailedUplo
         return CombineResults(results, file.Length, Stopwatch.GetElapsedTime(started));
     }
 
+    private async ValueTask EmitSkippedScannersAsync(
+        int startIndex,
+        Func<UploadScannerProgressUpdate, CancellationToken, ValueTask>? progressCallback,
+        CancellationToken cancellationToken)
+    {
+        if (progressCallback is null)
+        {
+            return;
+        }
+
+        for (var j = startIndex; j < _scanners.Length; j++)
+        {
+            var skippedName = UploadComponentProgressHelper.ResolveScannerName(_scanners[j]);
+            await UploadComponentProgressHelper.InvokeCallbackSafelyAsync(
+                progressCallback,
+                new UploadScannerProgressUpdate(skippedName, UploadScannerStatus.Skipped),
+                cancellationToken).ConfigureAwait(false);
+        }
+    }
+
     private static async Task<UploadScanResult> ScanSingleStreamDetailedAsync(
         IUploadScanner scanner,
         Stream source,
         long length,
+        Func<UploadScannerProgressUpdate, CancellationToken, ValueTask>? progressCallback,
         CancellationToken cancellationToken)
     {
-        var started = Stopwatch.GetTimestamp();
-        if (scanner is IDetailedUploadScanner detailedScanner)
+        if (scanner is IProgressReportingUploadScanner reportingScanner)
         {
-            return await detailedScanner.ScanDetailedAsync(source, length, cancellationToken).ConfigureAwait(false);
+            return await reportingScanner
+                .ScanDetailedAsync(source, length, progressCallback, cancellationToken)
+                .ConfigureAwait(false);
         }
 
-        var verdict = await scanner.ScanAsync(source, length, cancellationToken).ConfigureAwait(false);
-        return CreateSyntheticResult(scanner, verdict, length, Stopwatch.GetElapsedTime(started));
+        var started = Stopwatch.GetTimestamp();
+        var scannerName = progressCallback is null ? null : UploadComponentProgressHelper.ResolveScannerName(scanner);
+        if (progressCallback is not null)
+        {
+            await UploadComponentProgressHelper.InvokeCallbackSafelyAsync(
+                progressCallback,
+                new UploadScannerProgressUpdate(scannerName!, UploadScannerStatus.InProgress),
+                cancellationToken).ConfigureAwait(false);
+        }
+
+        try
+        {
+            UploadScanResult result;
+            if (scanner is IDetailedUploadScanner detailedScanner)
+            {
+                result = await detailedScanner.ScanDetailedAsync(source, length, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            else
+            {
+                var verdict = await scanner.ScanAsync(source, length, cancellationToken).ConfigureAwait(false);
+                result = CreateSyntheticResult(scanner, verdict, length, Stopwatch.GetElapsedTime(started));
+            }
+
+            if (progressCallback is not null)
+            {
+                await UploadComponentProgressHelper.ReportScanResultUpdatesAsync(
+                    scannerName!,
+                    result,
+                    progressCallback,
+                    cancellationToken).ConfigureAwait(false);
+            }
+
+            return result;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            if (progressCallback is not null)
+            {
+                await UploadComponentProgressHelper.InvokeCallbackSafelyAsync(
+                    progressCallback,
+                    new UploadScannerProgressUpdate(
+                        scannerName!,
+                        UploadScannerStatus.Failed,
+                        ScanVerdict.Unavailable,
+                        Error: ex.Message,
+                        DurationMilliseconds: Stopwatch.GetElapsedTime(started).TotalMilliseconds),
+                    CancellationToken.None).ConfigureAwait(false);
+            }
+
+            throw;
+        }
     }
 
     private static async Task<UploadScanResult> ScanSingleStagedDetailedAsync(
         IUploadScanner scanner,
         StagedScanFile file,
+        Func<UploadScannerProgressUpdate, CancellationToken, ValueTask>? progressCallback,
         CancellationToken cancellationToken)
     {
+        if (scanner is IProgressReportingUploadScanner reportingScanner)
+        {
+            return await reportingScanner
+                .ScanStagedFileDetailedAsync(file, progressCallback, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
         var started = Stopwatch.GetTimestamp();
-        if (scanner is IDetailedUploadScanner detailedScanner)
+        var scannerName = progressCallback is null ? null : UploadComponentProgressHelper.ResolveScannerName(scanner);
+        if (progressCallback is not null)
         {
-            return await detailedScanner.ScanStagedFileDetailedAsync(file, cancellationToken).ConfigureAwait(false);
+            await UploadComponentProgressHelper.InvokeCallbackSafelyAsync(
+                progressCallback,
+                new UploadScannerProgressUpdate(scannerName!, UploadScannerStatus.InProgress),
+                cancellationToken).ConfigureAwait(false);
         }
 
-        if (scanner is IStagedUploadScanner stagedScanner)
+        try
         {
-            var stagedVerdict = await stagedScanner.ScanStagedFileAsync(file, cancellationToken).ConfigureAwait(false);
-            return CreateSyntheticResult(scanner, stagedVerdict, file.Length, Stopwatch.GetElapsedTime(started));
-        }
+            UploadScanResult result;
+            if (scanner is IDetailedUploadScanner detailedScanner)
+            {
+                result = await detailedScanner.ScanStagedFileDetailedAsync(file, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            else if (scanner is IStagedUploadScanner stagedScanner)
+            {
+                var stagedVerdict = await stagedScanner.ScanStagedFileAsync(file, cancellationToken)
+                    .ConfigureAwait(false);
+                result = CreateSyntheticResult(scanner, stagedVerdict, file.Length, Stopwatch.GetElapsedTime(started));
+            }
+            else
+            {
+                await using var stream = new FileStream(
+                    file.FullPath,
+                    FileMode.Open,
+                    FileAccess.Read,
+                    FileShare.Read,
+                    4096,
+                    FileOptions.Asynchronous | FileOptions.SequentialScan);
+                var streamVerdict = await scanner.ScanAsync(stream, file.Length, cancellationToken)
+                    .ConfigureAwait(false);
+                result = CreateSyntheticResult(scanner, streamVerdict, file.Length, Stopwatch.GetElapsedTime(started));
+            }
 
-        await using var stream = new FileStream(
-            file.FullPath,
-            FileMode.Open,
-            FileAccess.Read,
-            FileShare.Read,
-            4096,
-            FileOptions.Asynchronous | FileOptions.SequentialScan);
-        var streamVerdict = await scanner.ScanAsync(stream, file.Length, cancellationToken).ConfigureAwait(false);
-        return CreateSyntheticResult(scanner, streamVerdict, file.Length, Stopwatch.GetElapsedTime(started));
+            if (progressCallback is not null)
+            {
+                await UploadComponentProgressHelper.ReportScanResultUpdatesAsync(
+                    scannerName!,
+                    result,
+                    progressCallback,
+                    cancellationToken).ConfigureAwait(false);
+            }
+
+            return result;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            if (progressCallback is not null)
+            {
+                await UploadComponentProgressHelper.InvokeCallbackSafelyAsync(
+                    progressCallback,
+                    new UploadScannerProgressUpdate(
+                        scannerName!,
+                        UploadScannerStatus.Failed,
+                        ScanVerdict.Unavailable,
+                        Error: ex.Message,
+                        DurationMilliseconds: Stopwatch.GetElapsedTime(started).TotalMilliseconds),
+                    CancellationToken.None).ConfigureAwait(false);
+            }
+
+            throw;
+        }
     }
 
     private static UploadScanResult CreateSyntheticResult(
@@ -224,7 +387,7 @@ public sealed class CompositeUploadScanner : IStagedUploadScanner, IDetailedUplo
         long length,
         TimeSpan duration)
     {
-        var name = scanner.GetType().Name;
+        var name = UploadComponentProgressHelper.ResolveScannerName(scanner);
         var scannedBytes = verdict == ScanVerdict.Clean ? length : 0;
         return new UploadScanResult(
             verdict,
@@ -237,9 +400,12 @@ public sealed class CompositeUploadScanner : IStagedUploadScanner, IDetailedUplo
     private async Task<UploadScanResult> ScanStagedParallelDetailedAsync(
         StagedScanFile file,
         long started,
+        Func<UploadScannerProgressUpdate, CancellationToken, ValueTask>? progressCallback,
         CancellationToken cancellationToken)
     {
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        using var callbackGate = progressCallback is null ? null : new SemaphoreSlim(1, 1);
+        var serializedCallback = UploadComponentProgressHelper.SerializeCallback(progressCallback, callbackGate);
         var tasks = new Task<UploadScanResult?>[_scanners.Length];
 
         for (var i = 0; i < _scanners.Length; i++)
@@ -250,8 +416,11 @@ public sealed class CompositeUploadScanner : IStagedUploadScanner, IDetailedUplo
                 {
                     try
                     {
-                        var result = await ScanSingleStagedDetailedAsync(scanner, file, linkedCts.Token)
-                            .ConfigureAwait(false);
+                        var result = await ScanSingleStagedDetailedAsync(
+                            scanner,
+                            file,
+                            serializedCallback,
+                            linkedCts.Token).ConfigureAwait(false);
                         if (result.Verdict == ScanVerdict.Infected
                             || (_cancelOnFirstNonClean && result.Verdict != ScanVerdict.Clean))
                         {
@@ -263,6 +432,8 @@ public sealed class CompositeUploadScanner : IStagedUploadScanner, IDetailedUplo
                     catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested &&
                                                              linkedCts.IsCancellationRequested)
                     {
+                        await EmitSiblingSkippedAsync(scanner, serializedCallback, cancellationToken)
+                            .ConfigureAwait(false);
                         return null;
                     }
                 },
@@ -278,6 +449,7 @@ public sealed class CompositeUploadScanner : IStagedUploadScanner, IDetailedUplo
         Stream source,
         long length,
         long started,
+        Func<UploadScannerProgressUpdate, CancellationToken, ValueTask>? progressCallback,
         CancellationToken cancellationToken)
     {
         var origin = source.Position;
@@ -288,12 +460,17 @@ public sealed class CompositeUploadScanner : IStagedUploadScanner, IDetailedUplo
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 source.Position = origin;
-                var result = await ScanSingleStreamDetailedAsync(_scanners[i], source, length, cancellationToken)
-                    .ConfigureAwait(false);
+                var result = await ScanSingleStreamDetailedAsync(
+                    _scanners[i],
+                    source,
+                    length,
+                    progressCallback,
+                    cancellationToken).ConfigureAwait(false);
                 cancellationToken.ThrowIfCancellationRequested();
                 results.Add(result);
                 if (result.Verdict != ScanVerdict.Clean)
                 {
+                    await EmitSkippedScannersAsync(i + 1, progressCallback, cancellationToken).ConfigureAwait(false);
                     return CombineResults(results, length, Stopwatch.GetElapsedTime(started));
                 }
             }
@@ -310,10 +487,13 @@ public sealed class CompositeUploadScanner : IStagedUploadScanner, IDetailedUplo
         Stream source,
         long length,
         long started,
+        Func<UploadScannerProgressUpdate, CancellationToken, ValueTask>? progressCallback,
         CancellationToken cancellationToken)
     {
         using var views = ConcurrentStreamViews.Create(source, _scanners.Length);
         using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        using var callbackGate = progressCallback is null ? null : new SemaphoreSlim(1, 1);
+        var serializedCallback = UploadComponentProgressHelper.SerializeCallback(progressCallback, callbackGate);
         var tasks = new Task<UploadScanResult?>[_scanners.Length];
 
         for (var i = 0; i < _scanners.Length; i++)
@@ -325,8 +505,12 @@ public sealed class CompositeUploadScanner : IStagedUploadScanner, IDetailedUplo
                 {
                     try
                     {
-                        var result = await ScanSingleStreamDetailedAsync(scanner, view, length, linkedCts.Token)
-                            .ConfigureAwait(false);
+                        var result = await ScanSingleStreamDetailedAsync(
+                            scanner,
+                            view,
+                            length,
+                            serializedCallback,
+                            linkedCts.Token).ConfigureAwait(false);
                         if (result.Verdict == ScanVerdict.Infected
                             || (_cancelOnFirstNonClean && result.Verdict != ScanVerdict.Clean))
                         {
@@ -339,6 +523,8 @@ public sealed class CompositeUploadScanner : IStagedUploadScanner, IDetailedUplo
                                                              linkedCts.IsCancellationRequested)
                     {
                         // Sibling scanner already triggered a definitive short-circuit.
+                        await EmitSiblingSkippedAsync(scanner, serializedCallback, cancellationToken)
+                            .ConfigureAwait(false);
                         return null;
                     }
                 },
@@ -349,6 +535,23 @@ public sealed class CompositeUploadScanner : IStagedUploadScanner, IDetailedUplo
         var results = await Task.WhenAll(tasks).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
         return CombineResults(results, length, Stopwatch.GetElapsedTime(started));
+    }
+
+    private static ValueTask EmitSiblingSkippedAsync(
+        IUploadScanner scanner,
+        Func<UploadScannerProgressUpdate, CancellationToken, ValueTask>? progressCallback,
+        CancellationToken cancellationToken)
+    {
+        if (progressCallback is null)
+        {
+            return ValueTask.CompletedTask;
+        }
+
+        var name = UploadComponentProgressHelper.ResolveScannerName(scanner);
+        return UploadComponentProgressHelper.InvokeCallbackSafelyAsync(
+            progressCallback,
+            new UploadScannerProgressUpdate(name, UploadScannerStatus.Skipped),
+            cancellationToken);
     }
 
     private static UploadScanResult CombineResults(

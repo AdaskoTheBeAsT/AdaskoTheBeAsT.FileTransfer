@@ -7,6 +7,7 @@ using AdaskoTheBeAsT.FileTransfer.DependencyInjection;
 using AdaskoTheBeAsT.FileTransfer.Detector.Libmagic;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.SignalR.Client;
 using Microsoft.Extensions.Configuration;
 
 namespace UploadApi.IntegrationTest;
@@ -41,7 +42,7 @@ public sealed class UploadApiAsyncAndHybridTests : IDisposable
         uploadRes.StatusCode.Should().Be(HttpStatusCode.Accepted);
         uploadRes.Headers.Location.Should().NotBeNull();
         uploadRes.Headers.CacheControl.Should().NotBeNull();
-        uploadRes.Headers.CacheControl!.NoStore.Should().BeTrue();
+        uploadRes.Headers.CacheControl.NoStore.Should().BeTrue();
 
         var acceptedJson = await uploadRes.Content.ReadAsStringAsync(ct);
         using var acceptedDoc = JsonDocument.Parse(acceptedJson);
@@ -188,6 +189,118 @@ public sealed class UploadApiAsyncAndHybridTests : IDisposable
         }
     }
 
+    [Fact]
+    public async Task Notifications_StreamUploadProgressSimultaneouslyOverSseAndSignalRAsync()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        using var factory = CreateFactory(new FakeDetailedCleanScanner());
+
+        // Unauthenticated SSE request must fail with 401 Unauthorized.
+        using (var anonymousClient = factory.CreateClient(
+                   new WebApplicationFactoryClientOptions
+                   {
+                       BaseAddress = new Uri("http://localhost"),
+                       AllowAutoRedirect = false,
+                   }))
+        {
+            using var unauthRes = await anonymousClient.GetAsync("/events/uploads", ct);
+            unauthRes.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
+        }
+
+        var (client, cookieHeader) = await CreateAuthenticatedClientWithCookieAsync(factory, ct);
+        using var ownerClient = client;
+        var uploadId = Guid.NewGuid();
+
+        // Connect SSE stream for this authenticated user & uploadId.
+        using var sseCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        using var sseReq = new HttpRequestMessage(HttpMethod.Get, $"/events/uploads?operationId={uploadId:D}");
+        using var sseRes = await ownerClient.SendAsync(sseReq, HttpCompletionOption.ResponseHeadersRead, sseCts.Token);
+        sseRes.StatusCode.Should().Be(HttpStatusCode.OK);
+        sseRes.Content.Headers.ContentType.Should().NotBeNull();
+        sseRes.Content.Headers.ContentType.MediaType.Should().Be("text/event-stream");
+        sseRes.Headers.TryGetValues("X-Accel-Buffering", out var buffering).Should().BeTrue();
+        buffering.Should().Contain("no");
+
+        await using var sseStream = await sseRes.Content.ReadAsStreamAsync(sseCts.Token);
+        using var sseReader = new StreamReader(sseStream, Encoding.UTF8);
+
+        // Wait for the initial Heartbeat frame so we know the subscription is active.
+        var initialEvent = await ReadNextSseEventAsync(sseReader, sseCts.Token);
+        initialEvent.EventType.Should().Be(UploadNotificationEventNames.Heartbeat);
+
+        // Connect SignalR hub using the same authenticated session cookie.
+        var signalREvents = new System.Collections.Concurrent.ConcurrentQueue<UploadProgressEvent>();
+        await using var hubConnection = new Microsoft.AspNetCore.SignalR.Client.HubConnectionBuilder()
+            .WithUrl(
+                new Uri("http://localhost/hubs/uploads"),
+                options =>
+                {
+                    options.HttpMessageHandlerFactory = _ => factory.Server.CreateHandler();
+                    options.Transports = Microsoft.AspNetCore.Http.Connections.HttpTransportType.LongPolling;
+                    options.Headers.Add("Cookie", cookieHeader);
+                })
+            .Build();
+        hubConnection.On<UploadProgressEvent>(
+            UploadNotificationEventNames.UploadProgress,
+            evt => signalREvents.Enqueue(evt));
+        await hubConnection.StartAsync(ct);
+
+        var sseEvents = new System.Collections.Concurrent.ConcurrentQueue<(string EventType, string Data)>();
+        var sseReadTask = Task.Run(
+            async () =>
+            {
+                try
+                {
+                    while (!sseCts.IsCancellationRequested)
+                    {
+                        var frame = await ReadNextSseEventAsync(sseReader, sseCts.Token);
+                        if (frame.EventType is null)
+                        {
+                            break;
+                        }
+
+                        sseEvents.Enqueue((frame.EventType, frame.Data));
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    // Expected when cancelling stream at end of test.
+                }
+            },
+            CancellationToken.None);
+
+        // Perform a synchronous streaming upload and confirm both transports observe progress events.
+        using var form = CreateTextMultipart("dual-notify.txt", "Dual transport notification payload");
+        using var uploadReq = new HttpRequestMessage(HttpMethod.Post, "/uploads/stream") { Content = form };
+        uploadReq.Headers.Add("X-Upload-Id", uploadId.ToString("D"));
+        using var uploadRes = await ownerClient.SendAsync(uploadReq, ct);
+        uploadRes.StatusCode.Should().Be(HttpStatusCode.OK);
+
+        var deadline = DateTimeOffset.UtcNow.AddSeconds(10);
+        while (DateTimeOffset.UtcNow < deadline
+               && (!sseEvents.Any(e => e.EventType == UploadNotificationEventNames.UploadProgress)
+                   || !signalREvents.Any(e => e.OperationId == uploadId)))
+        {
+            await Task.Delay(50, ct);
+        }
+
+        await sseCts.CancelAsync();
+        await sseReadTask;
+
+        var sseProgressPayloads = sseEvents
+            .Where(e => e.EventType == UploadNotificationEventNames.UploadProgress)
+            .Select(e => JsonSerializer.Deserialize<UploadProgressEvent>(e.Data)!)
+            .ToArray();
+        sseProgressPayloads.Should().NotBeEmpty();
+        sseProgressPayloads.Should().OnlyContain(e => e.OperationId == uploadId);
+
+        signalREvents.Should().Contain(e => e.OperationId == uploadId);
+        signalREvents.Where(e => e.OperationId == uploadId).Select(e => e.Stage)
+            .Should().Contain("Completed");
+        sseProgressPayloads.Select(e => e.Stage)
+            .Should().Contain("Completed");
+    }
+
     private WebApplicationFactory<Program> CreateFactory(
         IUploadScanner scanner,
         IDictionary<string, string?>? extraConfig = null)
@@ -234,6 +347,14 @@ public sealed class UploadApiAsyncAndHybridTests : IDisposable
         WebApplicationFactory<Program> factory,
         CancellationToken cancellationToken)
     {
+        var (client, _) = await CreateAuthenticatedClientWithCookieAsync(factory, cancellationToken);
+        return client;
+    }
+
+    private static async Task<(HttpClient Client, string CookieHeader)> CreateAuthenticatedClientWithCookieAsync(
+        WebApplicationFactory<Program> factory,
+        CancellationToken cancellationToken)
+    {
         var client = factory.CreateClient(
             new WebApplicationFactoryClientOptions
             {
@@ -244,7 +365,45 @@ public sealed class UploadApiAsyncAndHybridTests : IDisposable
         sessionReq.Headers.Add("X-Upload-Demo", "1");
         using var sessionRes = await client.SendAsync(sessionReq, cancellationToken);
         sessionRes.StatusCode.Should().Be(HttpStatusCode.NoContent);
-        return client;
+        var cookies = sessionRes.Headers.TryGetValues("Set-Cookie", out var setCookies)
+            ? string.Join("; ", setCookies.Select(c => c.Split(';', 2)[0]))
+            : string.Empty;
+        return (client, cookies);
+    }
+
+    private static async Task<(string? EventType, string Data)> ReadNextSseEventAsync(
+        StreamReader reader,
+        CancellationToken cancellationToken)
+    {
+        string? eventType = null;
+        var dataLines = new List<string>();
+        while (true)
+        {
+            var line = await reader.ReadLineAsync(cancellationToken);
+            if (line is null)
+            {
+                return (eventType, string.Join("\n", dataLines));
+            }
+
+            if (line.Length == 0)
+            {
+                if (eventType is not null || dataLines.Count > 0)
+                {
+                    return (eventType ?? "message", string.Join("\n", dataLines));
+                }
+
+                continue;
+            }
+
+            if (line.StartsWith("event:", StringComparison.Ordinal))
+            {
+                eventType = line["event:".Length..].Trim();
+            }
+            else if (line.StartsWith("data:", StringComparison.Ordinal))
+            {
+                dataLines.Add(line["data:".Length..].TrimStart());
+            }
+        }
     }
 
     private static MultipartFormDataContent CreateTextMultipart(

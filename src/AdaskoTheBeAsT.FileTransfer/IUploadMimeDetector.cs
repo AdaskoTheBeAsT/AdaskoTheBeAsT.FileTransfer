@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace AdaskoTheBeAsT.FileTransfer;
 
 /// <summary>Result of content-based MIME and extension detection.</summary>
@@ -11,7 +13,12 @@ namespace AdaskoTheBeAsT.FileTransfer;
 public sealed record UploadMimeDetectionResult(
     string? MimeType,
     string? Extension = null,
-    bool? ExtensionMatchesMimeType = null);
+    bool? ExtensionMatchesMimeType = null)
+{
+    /// <summary>Per-detector MIME inspection outcomes when evaluated by a composite or policy; null when not recorded.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<UploadMimeDetectorOutcome>? Detectors { get; init; }
+}
 
 /// <summary>Identifies a MIME type and extension from content rather than file names or client headers.</summary>
 public interface IUploadMimeDetector

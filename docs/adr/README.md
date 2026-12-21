@@ -30,6 +30,7 @@ Looking for copy-pasteable guides? Jump over to the [🍳 Recipe Cookbook](../re
 | [0018](0018-direct-to-cloud-hybrid-routing-and-domain-events.md) | Mode 3 direct-to-cloud presigned uploads, hybrid threshold routing & domain events | Accepted | Direct Uploads & Events |
 | [0019](0019-consolidate-malware-scanners-on-filescan.md) | Consolidate malware scanners on `AdaskoTheBeAsT.FileTransfer.Scanner.FileScan` (in-process `IScanEngine` + remote HTTP) | Accepted | Malware Scanning |
 | [0020](0020-durable-upload-job-store-dapper.md) | Durable multi-pod `IUploadJobStore` via Dapper (`JobStore.Dapper`) with row-version CAS & pluggable SQL dialects | Accepted | Persistence & Multi-Pod |
+| [0021](0021-pluggable-notification-transports-signalr-and-sse.md) | Pluggable notification transports (`Notification.SignalR` & `Notification.Sse`) with unified JSON wire schema & zero-dependency SSE frontend | Accepted | Notifications & UX |
 
 ---
 

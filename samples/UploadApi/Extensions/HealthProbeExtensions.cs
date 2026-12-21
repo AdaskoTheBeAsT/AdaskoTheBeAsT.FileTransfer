@@ -53,12 +53,10 @@ internal sealed class StorageDirectoriesHealthCheck(
     {
         try
         {
-            var dataRoot = Path.GetFullPath(
-                configuration["Uploads:DataRoot"] ?? "sample-data",
-                environment.ContentRootPath);
-            Directory.CreateDirectory(Path.Combine(dataRoot, "staging"));
-            Directory.CreateDirectory(Path.Combine(dataRoot, "quarantine"));
-            Directory.CreateDirectory(Path.Combine(dataRoot, "final"));
+            var paths = UploadsStorageExtensions.ResolveUploadsStoragePaths(configuration, environment);
+            Directory.CreateDirectory(paths.StagingDirectory);
+            Directory.CreateDirectory(paths.QuarantineDirectory);
+            Directory.CreateDirectory(paths.FinalDirectory);
             return Task.FromResult(HealthCheckResult.Healthy());
         }
         catch (Exception)

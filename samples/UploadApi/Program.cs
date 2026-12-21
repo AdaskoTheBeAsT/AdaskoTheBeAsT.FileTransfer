@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Security.Claims;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using AdaskoTheBeAsT.FileScan.Engine.ClamAV;
@@ -8,10 +7,13 @@ using AdaskoTheBeAsT.FileScan.Engine.YaraX.Remote;
 using AdaskoTheBeAsT.FileTransfer;
 using AdaskoTheBeAsT.FileTransfer.AspNetCore;
 using AdaskoTheBeAsT.FileTransfer.DependencyInjection;
+using AdaskoTheBeAsT.FileTransfer.Detector.FileSignatures;
 using AdaskoTheBeAsT.FileTransfer.Detector.Libmagic;
+using AdaskoTheBeAsT.FileTransfer.Detector.ManagedCodeMimeTypes;
+using AdaskoTheBeAsT.FileTransfer.Notification.SignalR;
+using AdaskoTheBeAsT.FileTransfer.Notification.Sse;
 using AdaskoTheBeAsT.FileTransfer.Scanner.FileScan;
 using AdaskoTheBeAsT.FileTransfer.Source.Multipart;
-using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Http.Timeouts;
 using UploadApi.Extensions;
 using UploadApi.Middleware;
@@ -23,7 +25,8 @@ namespace UploadApi;
 public class Program
 {
     private const string PipelineName = "demo";
-    private const long MaximumFileBytes = 25L * 1024 * 1024;
+    private const long DefaultMaximumFileBytes = 64L * 1024 * 1024;
+    private const long DefaultMaximumBatchBytes = 128L * 1024 * 1024;
 
     protected Program()
     {
@@ -54,8 +57,9 @@ public class Program
         var clamHost = builder.Configuration["Uploads:ClamAvHost"] ?? "127.0.0.1";
         var clamPort = builder.Configuration.GetValue("Uploads:ClamAvPort", 3310);
         var yaraXUrl = builder.Configuration["Uploads:YaraXUrl"] ?? "http://127.0.0.1:8080";
+        var maxFileBytes = ResolveMaxFileBytes(builder.Configuration);
 
-        ConfigureAuthenticationAndAuthorization(builder);
+        var entraSettings = builder.AddUploadApiAuthenticationAndAuthorization();
 
         if (string.IsNullOrWhiteSpace(fileScanUrl))
         {
@@ -63,11 +67,11 @@ public class Program
             {
                 clam.Host = clamHost;
                 clam.Port = clamPort;
-                clam.MaximumFileBytes = MaximumFileBytes;
+                clam.MaximumFileBytes = maxFileBytes;
             });
             builder.Services.AddFileScanYaraXRemoteHttpEngine(
                 yara => yara.Url = yaraXUrl,
-                engine => engine.MaximumFileBytes = MaximumFileBytes);
+                engine => engine.MaximumFileBytes = maxFileBytes);
             builder.Services.AddFileScanCompositeEngine();
         }
 
@@ -77,11 +81,13 @@ public class Program
         builder.Services.AddFileTransfer(ft => ft
             .AddAspNetCoreEndpoints()
             .AddAsyncUploadProcessing()
+            .AddSignalRUploadNotifications()
+            .AddSseUploadNotifications()
             .AddStaging(
                 "shared",
                 sp => new UploadStagingOptions
                 {
-                    Directory = Path.Combine(ResolveDataRoot(sp), "staging"),
+                    Directory = ResolveStoragePaths(sp).StagingDirectory,
                 })
             .AddBufferedFormSource("form")
             .AddStreamingMultipartSource("stream")
@@ -92,7 +98,11 @@ public class Program
                     p.UseStaging("shared")
                         .AllowMimeTypes("text/plain", "image/png", "application/pdf")
                         .RequireMimeExtensionMatch()
-                        .UseLibmagicMimeDetector();
+                        .AddLibmagicMimeDetector()
+                        .AddFileSignaturesMimeDetector()
+                        .AddManagedCodeMimeTypesMimeDetector()
+                        .UseMimeDetectionStrategy(UploadMimeDetectionStrategy.Consensus)
+                        .UseParallelMimeDetectors();
 
                     if (!string.IsNullOrWhiteSpace(fileScanUrl))
                     {
@@ -100,20 +110,22 @@ public class Program
                             new FileScanUploadScannerOptions
                             {
                                 Url = fileScanUrl,
-                                MaximumFileBytes = MaximumFileBytes,
+                                MaximumFileBytes = maxFileBytes,
                             });
                     }
                     else
                     {
-                        p.UseFileScanEngine(
-                            new FileScanEngineUploadScannerOptions
-                            {
-                                MaximumFileBytes = MaximumFileBytes,
-                            });
+                        var engineScannerOptions = new FileScanEngineUploadScannerOptions
+                        {
+                            MaximumFileBytes = maxFileBytes,
+                        };
+                        p.AddFileScanEngine<ClamAvScanEngine>(engineScannerOptions)
+                            .AddFileScanEngine<YaraXRemoteScanEngine>(engineScannerOptions)
+                            .UseParallelScanners();
                     }
                 })
-            .AddDirectoryTarget("quarantine", sp => Path.Combine(ResolveDataRoot(sp), "quarantine"))
-            .AddDirectoryTarget("disk", sp => Path.Combine(ResolveDataRoot(sp), "final")));
+            .AddDirectoryTarget("quarantine", sp => ResolveStoragePaths(sp).QuarantineDirectory)
+            .AddDirectoryTarget("disk", sp => ResolveStoragePaths(sp).FinalDirectory));
 
         var app = builder.Build();
         var httpsSettings = app.Services.GetRequiredService<Microsoft.Extensions.Options.IOptions<HttpsSettings>>()
@@ -126,7 +138,7 @@ public class Program
             corsSettings,
             rateLimiterSettings);
 
-        MapEndpoints(app);
+        MapEndpoints(app, entraSettings);
 
         app.Run();
     }
@@ -185,48 +197,25 @@ public class Program
         });
     }
 
-    private static void ConfigureAuthenticationAndAuthorization(WebApplicationBuilder builder)
+    private static long ResolveMaxFileBytes(IConfiguration configuration) =>
+        Math.Clamp(
+            configuration.GetValue("Uploads:MaxFileBytes", DefaultMaximumFileBytes),
+            1024L,
+            UploadLimits.MaximumFileBytes);
+
+    private static long ResolveMaxBatchBytes(
+        IConfiguration configuration,
+        long maxFileBytes) =>
+        Math.Clamp(
+            configuration.GetValue("Uploads:MaxBatchBytes", DefaultMaximumBatchBytes),
+            maxFileBytes,
+            long.MaxValue - (1024L * 1024L));
+
+    private static UploadsStoragePaths ResolveStoragePaths(IServiceProvider services)
     {
-        builder.Services.AddAuthentication(UploadApiSecurityConstants.AuthenticationScheme)
-            .AddCookie(UploadApiSecurityConstants.AuthenticationScheme);
-
-        builder.Services
-            .AddOptions<Microsoft.AspNetCore.Authentication.Cookies.CookieAuthenticationOptions>(
-                UploadApiSecurityConstants.AuthenticationScheme)
-            .Configure<Microsoft.Extensions.Options.IOptions<HttpsSettings>>((
-                options,
-                httpsOptions) =>
-            {
-                var https = httpsOptions.Value;
-                var requireHttpsCookie = https.EnableHsts || https.EnableHttpsRedirection;
-
-                // Use the OWASP __Host- cookie prefix whenever HTTPS is enforced.
-                options.Cookie.Name = requireHttpsCookie ? "__Host-Adasko.UploadDemo" : "Adasko.UploadDemo";
-                options.Cookie.Path = "/";
-                options.Cookie.SameSite = SameSiteMode.Strict;
-                options.Cookie.HttpOnly = true;
-                options.Cookie.IsEssential = true;
-                options.Cookie.SecurePolicy = requireHttpsCookie
-                    ? CookieSecurePolicy.Always
-                    : CookieSecurePolicy.SameAsRequest;
-                options.ExpireTimeSpan = TimeSpan.FromHours(1);
-                options.SlidingExpiration = false;
-                options.Events.OnRedirectToLogin = context =>
-                {
-                    context.Response.StatusCode = StatusCodes.Status401Unauthorized;
-                    return Task.CompletedTask;
-                };
-                options.Events.OnRedirectToAccessDenied = context =>
-                {
-                    context.Response.StatusCode = StatusCodes.Status403Forbidden;
-                    return Task.CompletedTask;
-                };
-            });
-
-        builder.Services.AddAuthorizationBuilder()
-            .AddPolicy(
-                UploadApiSecurityConstants.UploadAuthorizationPolicy,
-                policy => policy.RequireAuthenticatedUser());
+        var configuration = services.GetRequiredService<IConfiguration>();
+        var environment = services.GetRequiredService<IHostEnvironment>();
+        return UploadsStorageExtensions.ResolveUploadsStoragePaths(configuration, environment);
     }
 
     private static void ConfigureMiddlewarePipeline(
@@ -275,57 +264,28 @@ public class Program
         app.UseAuthorization();
     }
 
-    private static string ResolveDataRoot(IServiceProvider services)
-    {
-        var configuration = services.GetRequiredService<IConfiguration>();
-        var environment = services.GetRequiredService<IHostEnvironment>();
-        return Path.GetFullPath(
-            configuration["Uploads:DataRoot"] ?? "sample-data",
-            environment.ContentRootPath);
-    }
-
-    private static void MapEndpoints(WebApplication app)
+    private static void MapEndpoints(
+        WebApplication app,
+        EntraSettings entraSettings)
     {
         var hybridSyncThresholdBytes = app.Configuration.GetValue(
             "Uploads:HybridSyncThresholdBytes",
             10L * 1024 * 1024);
         app.MapUploadApiHealthProbes();
+        app.MapUploadApiAuthEndpoints(entraSettings);
 
-        app.MapPost(
-            "/demo/session",
-            async Task<IResult> (HttpContext context) =>
-            {
-                // This is local demo authentication, not an identity provider. No CORS policy permits other sites to send this header.
-                if (context.Request.Headers["X-Upload-Demo"] is not { Count: 1 } value || value[0] != "1")
-                {
-                    return Results.BadRequest();
-                }
-
-                if (context.Request.ContentLength is > 0)
-                {
-                    return Results.BadRequest();
-                }
-
-                if (context.User.Identity?.IsAuthenticated != true)
-                {
-                    var identity = new ClaimsIdentity(
-                        [new Claim(ClaimTypes.NameIdentifier, Guid.NewGuid().ToString("D"))],
-                        UploadApiSecurityConstants.AuthenticationScheme);
-                    await context.SignInAsync(
-                        UploadApiSecurityConstants.AuthenticationScheme,
-                        new ClaimsPrincipal(identity)).ConfigureAwait(false);
-                }
-
-                return Results.NoContent();
-            }).RequireRateLimiting(UploadApiSecurityConstants.SessionRateLimitPolicy);
-
+        var maxFileBytes = ResolveMaxFileBytes(app.Configuration);
+        var maxBatchBytes = ResolveMaxBatchBytes(app.Configuration, maxFileBytes);
         var limits = new UploadLimits
         {
-            MaxFileBytes = MaximumFileBytes,
-            MaxBatchBytes = 64L * 1024 * 1024
+            MaxFileBytes = maxFileBytes,
+            MaxBatchBytes = maxBatchBytes,
         };
 
-        app.MapUploadProgress("/hubs/uploads")
+        app.MapSignalRUploadNotifications("/hubs/uploads")
+            .DisableRequestTimeout();
+
+        app.MapSseUploadNotifications("/events/uploads", UploadApiSecurityConstants.UploadAuthorizationPolicy)
             .DisableRequestTimeout();
 
         app.MapValidatedUpload(

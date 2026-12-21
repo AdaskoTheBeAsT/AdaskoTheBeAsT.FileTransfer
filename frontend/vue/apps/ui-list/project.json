@@ -1,0 +1,23 @@
+{
+  "name": "ui-list",
+  "$schema": "../../node_modules/nx/schemas/project-schema.json",
+  "projectType": "application",
+  "sourceRoot": "apps/ui-list/src",
+  "tags": [
+    "scope:app",
+    "type:app"
+  ],
+  "targets": {
+    "compress": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "dependsOn": [
+        "build"
+      ],
+      "options": {
+        "command": "node compress.js ui-list",
+        "cwd": "."
+      }
+    }
+  }
+}

@@ -143,7 +143,7 @@ await using var failoverResult = await downloadStorage.OpenReadAsync(
 ## 📊 Per-Store AND Aggregated-Average Progress
 
 Composite uploads automatically report:
-1. **Aggregated average bytes** across all member targets to standard `IProgress<long>` / `UploadProgressDetailed` (guaranteed monotonic!).
-2. **Per-store progress + aggregated average** to `IUploadStorageProgress` and SignalR's `UploadStorageTargetProgress` event (see [📡 SignalR Progress Recipe](realtime-progress-signalr-and-frontends.md)).
+1. **Aggregated average bytes** across all member targets to standard `IProgress<long>` / `UploadProgress` (guaranteed monotonic!).
+2. **Per-store progress + aggregated average** to `IUploadStorageProgress` and the unified `UploadStorageTargetProgress` event on SSE and SignalR (see [📡 Real-Time Progress Recipe](realtime-progress-signalr-and-frontends.md)).
 
 [⬅️ Cookbook Index](README.md) · [Next: 🌊 Streaming Downloads & IDOR Protection ➡️](streaming-downloads-and-idor-protection.md)

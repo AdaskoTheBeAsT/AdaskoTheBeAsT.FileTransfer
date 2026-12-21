@@ -1,0 +1,13 @@
+{
+  "name": "upload-angular",
+  "projectType": "library",
+  "sourceRoot": "libs/upload-progress/angular/src",
+  "implicitDependencies": [
+    "upload-core"
+  ],
+  "targets": {
+    "typecheck": {
+      "command": "ngc -p libs/upload-progress/angular/tsconfig.json --noEmit"
+    }
+  }
+}

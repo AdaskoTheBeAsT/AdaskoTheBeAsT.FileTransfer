@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <Description>ASP.NET Core endpoints, buffered form source, upload executor, and SignalR progress for AdaskoTheBeAsT.FileTransfer.</Description>
-    <PackageTags>FileTransfer;Uploads;AspNetCore;MinimalApi;SignalR</PackageTags>
+    <Description>ASP.NET Core HTTP upload/download endpoints, buffered form source, executors, and async job processing for AdaskoTheBeAsT.FileTransfer.</Description>
+    <PackageTags>FileTransfer;Uploads;AspNetCore;MinimalApi</PackageTags>
   </PropertyGroup>
 
   <ItemGroup>

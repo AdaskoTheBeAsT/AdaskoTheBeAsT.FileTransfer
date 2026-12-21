@@ -1,5 +1,23 @@
 # Changelog
 
+## 2.0.0
+
+### Breaking Changes
+
+- **Removed SignalR from `AdaskoTheBeAsT.FileTransfer.AspNetCore`:** `AddUploadEndpoints()` no longer calls `AddSignalR()`, and `UploadProgressHub`, `SignalRUploadProgress`, and `MapUploadProgress` have been removed from `AdaskoTheBeAsT.FileTransfer.AspNetCore`. Install `AdaskoTheBeAsT.FileTransfer.Notification.SignalR` and/or `AdaskoTheBeAsT.FileTransfer.Notification.Sse` explicitly (apps that do not register any transport automatically use `NullUploadProgress.Instance`).
+- **Unified JSON wire schema across SignalR & SSE:** Removed the legacy 6-argument `UploadProgressDetailed` and 5-argument positional `UploadProgress` SignalR RPCs. Both `Notification.SignalR` and `Notification.Sse` now emit identical single-object JSON DTOs: `UploadProgress` (`UploadProgressEvent`), `UploadFileProgress` (`UploadFileProgressEvent`), and `UploadStorageTargetProgress` (`UploadStorageTargetProgressEvent`).
+- **Renamed internal/public helper leaks in `AspNetCore`:** Renamed `HttpUploadExecutor.TryCreateSignalRProgress` to `TryCreateProgress` and `UploadEndpoints` parameter `signalR` to `progressNotifier`; moved `NullUploadProgress` into core `AdaskoTheBeAsT.FileTransfer`.
+- **Frontend (`@adaskothebeast/upload-client`, `@adaskothebeast/react`, `@adaskothebeast/angular`):** Replaced `UploadOptions.hubUrl: string` with optional `progress?: UploadProgressTransport`; made `@microsoft/signalr` an optional peer dependency exported from subpath `@adaskothebeast/upload-client/signalr` (`createSignalRProgressTransport`).
+
+### Added
+
+- **`AdaskoTheBeAsT.FileTransfer` core notification contracts & composite fan-out:** Added `IUploadProgressNotifier`, `IUploadProgressTransport`, `CompositeUploadProgressNotifier` (0/1/N fast paths with LSP `IUploadFileProgress` + `IUploadStorageProgress` forwarding and per-transport fault isolation), `NullUploadProgress`, `UploadNotificationEventNames`, unified DTOs (`UploadProgressEvent`, `UploadFileProgressEvent`, `UploadStorageTargetProgressEvent`), and ISP stream broker slices (`UploadProgressStreamMessage`, `IUploadProgressStreamPublisher`, `IUploadProgressStreamSubscriber`).
+- **`AdaskoTheBeAsT.FileTransfer.DependencyInjection`:** Registered `IUploadProgressNotifier -> CompositeUploadProgressNotifier` in `AddFileTransfer` and added `AddUploadProgressTransport<T>()` and factory overloads on `IServiceCollection` and `IFileTransferBuilder`.
+- **New package `AdaskoTheBeAsT.FileTransfer.Notification.SignalR`:** `UploadProgressHub`, `SignalRUploadProgressTransport`, `AddSignalRUploadNotifications`, and `MapSignalRUploadNotifications` (enforcing `CloseOnAuthenticationExpiration = true`).
+- **New package `AdaskoTheBeAsT.FileTransfer.Notification.Sse`:** Native .NET 10/11 Server-Sent Events transport (`TypedResults.ServerSentEvents`) with `SseUploadNotificationOptions`, `InMemoryUploadProgressStreamBroker` (bounded `DropOldest` per-connection channels, per-user and global connection caps returning `429 Too Many Requests`, deterministic disconnect cleanup), `SseUploadProgressTransport`, `AddSseUploadNotifications`, and `MapSseUploadNotifications` (mandatory auth policy, `ClaimTypes.NameIdentifier` `403`, `?operationId=` `400` validation & in-user filtering, `X-Accel-Buffering: no`, initial + periodic `Heartbeat`, and `MaxConnectionDuration` + auth ticket `ExpiresUtc` stream cancellation).
+- **Zero-dependency frontend SSE transport & demo transport switcher:** Added `createSseProgressTransport(sseUrl, accessToken?)` (cookie `EventSource` + Bearer `fetch()` SSE frame streaming without tokens in query strings), updated React and Angular libraries/demos with a live SSE / SignalR / None transport switcher, and added unit tests for transports and SSE parsing.
+- **ADR 0021 & updated docs/recipes:** Added `docs/adr/0021-pluggable-notification-transports-signalr-and-sse.md`, updated `samples/UploadApi` + integration tests for dual SignalR + SSE streaming, and added a v1.x -> v2.0.0 migration guide to `README.md`.
+
 ## 1.0.0
 
 - Renamed the suite to `AdaskoTheBeAsT.FileTransfer` (`Source.*` for ingress sources, `Detector.*` for content/MIME detectors, `Scanner.*` for malware scanners, and `Storage.*` for storage targets) to support extensible sources, detectors, scanners, targets, and future bidirectional file transfers.

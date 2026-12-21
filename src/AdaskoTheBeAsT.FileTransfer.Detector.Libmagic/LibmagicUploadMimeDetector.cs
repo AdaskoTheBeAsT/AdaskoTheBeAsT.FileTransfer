@@ -4,8 +4,10 @@ using HeyRed.Mime;
 namespace AdaskoTheBeAsT.FileTransfer.Detector.Libmagic;
 
 /// <summary>Identifies MIME types from a bounded sample using libmagic.</summary>
-public sealed class LibmagicUploadMimeDetector : IUploadMimeDetector
+public sealed class LibmagicUploadMimeDetector : INamedUploadMimeDetector
 {
+    public const string DefaultDetectorName = "libmagic";
+
     private const MagicOpenFlags MimeFlags = MagicOpenFlags.MAGIC_ERROR
                                              | MagicOpenFlags.MAGIC_MIME_TYPE
                                              | MagicOpenFlags.MAGIC_NO_CHECK_COMPRESS
@@ -23,6 +25,9 @@ public sealed class LibmagicUploadMimeDetector : IUploadMimeDetector
             LibmagicUploadMimeDetectorOptions.MaximumInspectionBytes);
         _inspectionBytes = options.InspectionBytes;
     }
+
+    /// <inheritdoc />
+    public string DetectorName => DefaultDetectorName;
 
     /// <inheritdoc />
     public async ValueTask<string?> DetectAsync(

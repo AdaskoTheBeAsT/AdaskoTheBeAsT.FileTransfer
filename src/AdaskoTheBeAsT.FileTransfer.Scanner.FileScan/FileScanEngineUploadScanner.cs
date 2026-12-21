@@ -8,11 +8,13 @@ namespace AdaskoTheBeAsT.FileTransfer.Scanner.FileScan;
 /// <summary>
 /// Adapts an in-process Layer 2 <see cref="IScanEngine"/> (such as <c>ClamAvScanEngine</c>,
 /// <c>YaraXScanEngine</c>, <c>YaraXRemoteScanEngine</c>, or <c>CompositeScanEngine</c>) to
-/// <see cref="IUploadScanner"/>, <see cref="IStagedUploadScanner"/>, and <see cref="IDetailedUploadScanner"/>.
+/// <see cref="IUploadScanner"/>, <see cref="IStagedUploadScanner"/>, <see cref="IDetailedUploadScanner"/>,
+/// and <see cref="IProgressReportingUploadScanner"/>.
 /// </summary>
-public sealed class FileScanEngineUploadScanner : IStagedUploadScanner, IDetailedUploadScanner
+public sealed class FileScanEngineUploadScanner
+    : IStagedUploadScanner, IProgressReportingUploadScanner, INamedUploadScanner
 {
-    private const string ScannerName = "FileScan.Engine";
+    private const string DefaultScannerName = "FileScan.Engine";
     private readonly IScanEngine _engine;
     private readonly TimeSpan _timeout;
     private readonly ScanEngineOptions? _scanOptions;
@@ -41,6 +43,9 @@ public sealed class FileScanEngineUploadScanner : IStagedUploadScanner, IDetaile
     }
 
     /// <inheritdoc />
+    public string ScannerName => ResolveEngineName();
+
+    /// <inheritdoc />
     public long MaximumFileBytes { get; }
 
     /// <inheritdoc />
@@ -51,23 +56,44 @@ public sealed class FileScanEngineUploadScanner : IStagedUploadScanner, IDetaile
         (await ScanDetailedAsync(source, length, cancellationToken).ConfigureAwait(false)).Verdict;
 
     /// <inheritdoc />
+    public Task<UploadScanResult> ScanDetailedAsync(
+        Stream source,
+        long length,
+        CancellationToken cancellationToken) =>
+        ScanDetailedAsync(source, length, progressCallback: null, cancellationToken);
+
+    /// <inheritdoc />
     public async Task<UploadScanResult> ScanDetailedAsync(
         Stream source,
         long length,
+        Func<UploadScannerProgressUpdate, CancellationToken, ValueTask>? progressCallback,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(source);
         var started = Stopwatch.GetTimestamp();
+        var startedName = progressCallback is null ? null : ResolveEngineName();
 
+        if (progressCallback is not null)
+        {
+            await UploadComponentProgressHelper.InvokeCallbackSafelyAsync(
+                progressCallback,
+                new UploadScannerProgressUpdate(startedName!, UploadScannerStatus.InProgress),
+                cancellationToken).ConfigureAwait(false);
+        }
+
+        UploadScanResult detailed;
         if (length <= 0 || length > MaximumFileBytes)
         {
-            return new UploadScanResult(
+            detailed = new UploadScanResult(
                 TransferScanVerdict.Incomplete,
-                ScannerName,
+                startedName ?? DefaultScannerName,
                 0,
                 Duration: Stopwatch.GetElapsedTime(started),
                 ErrorMessage: "Payload length is out of allowed scanner bounds.");
+            await ReportProgressIfRequestedAsync(startedName, detailed, progressCallback, cancellationToken)
+                .ConfigureAwait(false);
+            return detailed;
         }
 
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -82,17 +108,21 @@ public sealed class FileScanEngineUploadScanner : IStagedUploadScanner, IDetaile
                     options: _scanOptions,
                     cancellationToken: token)
                 .ConfigureAwait(false);
-            return FileScanVerdictMapper.MapEngineDetailedResult(result, length, Stopwatch.GetElapsedTime(started));
+            detailed = FileScanVerdictMapper.MapEngineDetailedResult(result, length, Stopwatch.GetElapsedTime(started));
         }
         catch (Exception error)
         {
             var verdict = FileScanVerdictMapper.MapEngineException(error, cancellationToken);
-            return FileScanVerdictMapper.CreateExceptionDetailedResult(
-                ScannerName,
+            detailed = FileScanVerdictMapper.CreateExceptionDetailedResult(
+                startedName ?? DefaultScannerName,
                 verdict,
                 error,
                 Stopwatch.GetElapsedTime(started));
         }
+
+        await ReportProgressIfRequestedAsync(startedName, detailed, progressCallback, cancellationToken)
+            .ConfigureAwait(false);
+        return detailed;
     }
 
     /// <inheritdoc />
@@ -102,8 +132,15 @@ public sealed class FileScanEngineUploadScanner : IStagedUploadScanner, IDetaile
         (await ScanStagedFileDetailedAsync(file, cancellationToken).ConfigureAwait(false)).Verdict;
 
     /// <inheritdoc />
+    public Task<UploadScanResult> ScanStagedFileDetailedAsync(
+        StagedScanFile file,
+        CancellationToken cancellationToken) =>
+        ScanStagedFileDetailedAsync(file, progressCallback: null, cancellationToken);
+
+    /// <inheritdoc />
     public async Task<UploadScanResult> ScanStagedFileDetailedAsync(
         StagedScanFile file,
+        Func<UploadScannerProgressUpdate, CancellationToken, ValueTask>? progressCallback,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -112,20 +149,42 @@ public sealed class FileScanEngineUploadScanner : IStagedUploadScanner, IDetaile
 
         if (file.Length <= 0 || file.Length > MaximumFileBytes)
         {
-            return new UploadScanResult(
+            var startedName = progressCallback is null ? null : ResolveEngineName();
+            if (progressCallback is not null)
+            {
+                await UploadComponentProgressHelper.InvokeCallbackSafelyAsync(
+                    progressCallback,
+                    new UploadScannerProgressUpdate(startedName!, UploadScannerStatus.InProgress),
+                    cancellationToken).ConfigureAwait(false);
+            }
+
+            var boundsResult = new UploadScanResult(
                 TransferScanVerdict.Incomplete,
-                ScannerName,
+                startedName ?? DefaultScannerName,
                 0,
                 Duration: Stopwatch.GetElapsedTime(started),
                 ErrorMessage: "Payload length is out of allowed scanner bounds.");
+            await ReportProgressIfRequestedAsync(startedName, boundsResult, progressCallback, cancellationToken)
+                .ConfigureAwait(false);
+            return boundsResult;
         }
 
         if (_useLocalFileFastPath)
         {
+            var startedName = progressCallback is null ? null : ResolveEngineName();
+            if (progressCallback is not null)
+            {
+                await UploadComponentProgressHelper.InvokeCallbackSafelyAsync(
+                    progressCallback,
+                    new UploadScannerProgressUpdate(startedName!, UploadScannerStatus.InProgress),
+                    cancellationToken).ConfigureAwait(false);
+            }
+
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             deadline.CancelAfter(_timeout);
             var token = deadline.Token;
 
+            UploadScanResult detailed;
             try
             {
                 var result = await _engine.ScanLocalFileAsync(
@@ -134,7 +193,7 @@ public sealed class FileScanEngineUploadScanner : IStagedUploadScanner, IDetaile
                         options: _scanOptions,
                         cancellationToken: token)
                     .ConfigureAwait(false);
-                return FileScanVerdictMapper.MapEngineDetailedResult(
+                detailed = FileScanVerdictMapper.MapEngineDetailedResult(
                     result,
                     file.Length,
                     Stopwatch.GetElapsedTime(started));
@@ -142,12 +201,16 @@ public sealed class FileScanEngineUploadScanner : IStagedUploadScanner, IDetaile
             catch (Exception error)
             {
                 var verdict = FileScanVerdictMapper.MapEngineException(error, cancellationToken);
-                return FileScanVerdictMapper.CreateExceptionDetailedResult(
-                    ScannerName,
+                detailed = FileScanVerdictMapper.CreateExceptionDetailedResult(
+                    startedName ?? DefaultScannerName,
                     verdict,
                     error,
                     Stopwatch.GetElapsedTime(started));
             }
+
+            await ReportProgressIfRequestedAsync(startedName, detailed, progressCallback, cancellationToken)
+                .ConfigureAwait(false);
+            return detailed;
         }
 
         await using var stream = new FileStream(
@@ -157,7 +220,7 @@ public sealed class FileScanEngineUploadScanner : IStagedUploadScanner, IDetaile
             FileShare.Read,
             4096,
             FileOptions.Asynchronous | FileOptions.SequentialScan);
-        return await ScanDetailedAsync(stream, file.Length, cancellationToken).ConfigureAwait(false);
+        return await ScanDetailedAsync(stream, file.Length, progressCallback, cancellationToken).ConfigureAwait(false);
     }
 
     internal static FileScanEngineUploadScannerOptions ValidateAndCloneOptions(
@@ -187,4 +250,20 @@ public sealed class FileScanEngineUploadScanner : IStagedUploadScanner, IDetaile
             UseLocalFileFastPath = options.UseLocalFileFastPath,
         };
     }
+
+    private string ResolveEngineName() =>
+        string.IsNullOrWhiteSpace(_engine.EngineName) ? DefaultScannerName : _engine.EngineName.Trim();
+
+    private static ValueTask ReportProgressIfRequestedAsync(
+        string? startedName,
+        UploadScanResult detailed,
+        Func<UploadScannerProgressUpdate, CancellationToken, ValueTask>? progressCallback,
+        CancellationToken cancellationToken) =>
+        progressCallback is null
+            ? ValueTask.CompletedTask
+            : UploadComponentProgressHelper.ReportScanResultUpdatesAsync(
+                startedName ?? DefaultScannerName,
+                detailed,
+                progressCallback,
+                cancellationToken);
 }
