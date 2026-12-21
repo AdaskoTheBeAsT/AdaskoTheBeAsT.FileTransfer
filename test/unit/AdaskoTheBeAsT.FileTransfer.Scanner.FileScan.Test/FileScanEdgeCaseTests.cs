@@ -30,4 +30,12 @@ public sealed class FileScanEdgeCaseTests
         Action construct = () => _ = new FileScanUploadScanner(throwingOptions);
         construct.Should().ThrowExactly<InvalidOperationException>().WithMessage("resilience-boom");
     }
+
+    [Fact]
+    public void MapTransportExceptionWalksNonMatchingInnerExceptionsAndReturnsUnavailable()
+    {
+        var nested = new IOException("outer", new ArgumentException("not-invalid-data"));
+        var verdict = FileScanVerdictMapper.MapTransportException(nested, CancellationToken.None);
+        verdict.Should().Be(ScanVerdict.Unavailable);
+    }
 }

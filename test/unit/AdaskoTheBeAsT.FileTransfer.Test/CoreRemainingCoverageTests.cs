@@ -93,7 +93,15 @@ public sealed class CoreRemainingCoverageTests : IDisposable
         beginBlocked.Should().Throw<IOException>();
 
         var stagingDir = Path.Combine(_root, "staging");
+        Directory.CreateDirectory(stagingDir);
+        var nonGuidWorkspaceDir = Path.Combine(stagingDir, "upload-not-a-guid");
+        Directory.CreateDirectory(nonGuidWorkspaceDir);
+        Directory.SetLastWriteTimeUtc(nonGuidWorkspaceDir, DateTime.UtcNow.AddHours(-5));
+
         var staging = new UploadStaging(new UploadStagingOptions { Directory = stagingDir });
+        staging.RemoveAbandonedWorkspaces(TimeSpan.FromHours(1)).Should().Be(0);
+        Directory.Exists(nonGuidWorkspaceDir).Should().BeTrue();
+
         var workspace = staging.Begin(new UploadLimits());
         try
         {
@@ -150,6 +158,15 @@ public sealed class CoreRemainingCoverageTests : IDisposable
             Func<Task> store = () => compositeFail.StoreAsync(upload, ms, ct);
             await store.Should().ThrowExactlyAsync<IOException>().WithMessage("single-failure");
         }
+
+        var validNonQuorumMin = new CompositeUploadStorage(
+            [new UploadStorageTarget("t1", okStorage)],
+            new CompositeUploadStorageOptions
+            {
+                WritePolicy = UploadStorageWritePolicy.AllMustSucceed,
+                MinimumSucceededTargets = 1,
+            });
+        validNonQuorumMin.Should().NotBeNull();
 
         var reported = new List<long>();
         var compositeOk = new CompositeUploadStorage([new UploadStorageTarget("minimal", okStorage)]);
@@ -307,10 +324,24 @@ public sealed class CoreRemainingCoverageTests : IDisposable
         (await jobStore.TryUpdateAsync(Guid.NewGuid(), j => j, ct)).Should().BeNull();
 
         var job2 = sampleJob with { JobId = Guid.NewGuid() };
+        var terminalJob = sampleJob with
+        {
+            JobId = Guid.NewGuid(),
+            Status = UploadJobStatus.Completed,
+            Files =
+            [
+                new UploadJobFile(
+                    new ValidatedUpload(Guid.NewGuid().ToString("N"), new IncomingUpload("f", "done.txt"), "text/plain", 4),
+                    new StorageReceipt("done-key"),
+                    Verdict: ScanVerdict.Clean),
+            ],
+        };
         await jobStore.CreateAsync(sampleJob, ct);
         await jobStore.CreateAsync(job2, ct);
+        await jobStore.CreateAsync(terminalJob, ct);
         (await jobStore.ListByStatusAsync(UploadJobStatus.PendingScan, limit: 1, ct)).Should().ContainSingle();
         (await jobStore.ListExpiredAsync(now, limit: 1, ct)).Should().ContainSingle();
+        (await jobStore.FindByQuarantineObjectKeyAsync("done-key", ct)).Should().BeNull();
 
         var neverStrategy = new Mock<IUploadPromotionStrategy>(MockBehavior.Strict);
         neverStrategy.SetupGet(s => s.Priority).Returns(1);
@@ -345,5 +376,28 @@ public sealed class CoreRemainingCoverageTests : IDisposable
         var normalized = await compositeDetector.DetectResultAsync(sampleStream, "file.bar", ct);
         normalized.MimeType.Should().Be("application/x-custom-foo");
         normalized.ExtensionMatchesMimeType.Should().BeTrue();
+
+        var firstDetectedComposite = new CompositeUploadMimeDetector(
+            [customDetector.Object, customDetector.Object],
+            new CompositeUploadMimeDetectorOptions { Strategy = UploadMimeDetectionStrategy.FirstDetected });
+        sampleStream.Position = 0;
+        var firstNormalized = await firstDetectedComposite.DetectResultAsync(sampleStream, "file.bar", ct);
+        firstNormalized.MimeType.Should().Be("application/x-custom-foo");
+        firstNormalized.ExtensionMatchesMimeType.Should().BeTrue();
+
+        var fallbackDownload = new Mock<IDownloadStorage>(MockBehavior.Strict);
+        fallbackDownload
+            .Setup(s => s.OpenReadAsync(It.Is<DownloadRequest>(r => r.Id == "fallback-id"), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(() => new DownloadResult(new MemoryStream(Encoding.UTF8.GetBytes("ok"), writable: false), 2, "text/plain"));
+        var compositeDownload = new CompositeDownloadStorage([new DownloadStorageTarget("primary", fallbackDownload.Object)]);
+        var unmatchedReceiptRequest = new DownloadRequest("fallback-id")
+        {
+            Targets =
+            [
+                new StorageTargetReceipt("other-target", Succeeded: true, Receipt: new StorageReceipt("other-id")),
+            ],
+        };
+        await using var downloadResult = await compositeDownload.OpenReadAsync(unmatchedReceiptRequest, ct);
+        downloadResult.TargetName.Should().Be("primary");
     }
 }

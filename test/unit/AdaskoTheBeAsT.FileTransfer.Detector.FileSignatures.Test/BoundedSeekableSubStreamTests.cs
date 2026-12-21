@@ -42,7 +42,15 @@ public sealed class BoundedSeekableSubStreamTests
         var ct = TestContext.Current.CancellationToken;
         var data = Encoding.UTF8.GetBytes("xx0123456789yy");
         using var inner = new MemoryStream(data, writable: false);
-        using var sub = new BoundedSeekableSubStream(inner, origin: 2, length: 10, maxReadBytes: 6);
+        using var sub = new BoundedSeekableSubStream(inner, origin: 2, length: 10, maxReadBytes: 9);
+
+        // Exercise synchronous byte[] Read, ReadByte, and Position setter.
+        var syncBuf = new byte[4];
+        inner.Position = 0;
+        sub.Read(syncBuf, 0, 2).Should().Be(2);
+        Encoding.UTF8.GetString(syncBuf, 0, 2).Should().Be("01");
+        sub.ReadByte().Should().Be((byte)'2');
+        sub.Position = 0;
 
         // Move inner stream externally so SyncInnerPosition must re-seek before reading.
         inner.Position = 0;

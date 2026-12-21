@@ -186,6 +186,10 @@ public sealed class TusCoverageTests : IDisposable
         await File.WriteAllBytesAsync(Path.Combine(reloadDir, corruptId + ".part"), [1, 2], ct);
         await File.WriteAllTextAsync(Path.Combine(reloadDir, corruptId + ".meta.json"), "{ not-valid-json", ct);
 
+        await File.WriteAllTextAsync(Path.Combine(reloadDir, "not-a-guid.meta.json"), "{}", ct);
+        var orphanId = Guid.NewGuid().ToString("N");
+        await File.WriteAllTextAsync(Path.Combine(reloadDir, orphanId + ".meta.json"), "{}", ct);
+
         var reloaded = new DiskTusUploadStore(
             new DiskTusUploadStoreOptions
             {
@@ -195,6 +199,7 @@ public sealed class TusCoverageTests : IDisposable
         (await reloaded.GetAsync(mismatchedId, ct)).Should().BeNull();
         (await reloaded.GetAsync(expiredId, ct)).Should().BeNull();
         (await reloaded.GetAsync(corruptId, ct)).Should().BeNull();
+        (await reloaded.GetAsync(orphanId, ct)).Should().BeNull();
         File.Exists(Path.Combine(reloadDir, expiredId + ".part")).Should().BeFalse();
     }
 
