@@ -8,6 +8,8 @@ using AdaskoTheBeAsT.FileTransfer.Detector.Libmagic;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using UploadApi.Options;
 using UploadApi.Security;
 
 namespace UploadApi.IntegrationTest;
@@ -213,12 +215,12 @@ public sealed class UploadApiOwaspSecurityTests : IDisposable
         var act = () =>
         {
             using var factory = CreateFactory(
-                extraConfig: new Dictionary<string, string?>
+                extraConfig: new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
                 {
                     ["Cors:Enabled"] = "true",
                     ["Cors:AllowedOrigins:0"] = "*",
                 });
-            _ = factory.CreateClient();
+            using var client = factory.CreateClient();
         };
 
         act.Should().Throw<Microsoft.Extensions.Options.OptionsValidationException>().WithMessage("*wildcard*");
@@ -230,12 +232,40 @@ public sealed class UploadApiOwaspSecurityTests : IDisposable
         var act = () =>
         {
             using var factory = CreateFactory(
-                extraConfig: new Dictionary<string, string?>
+                extraConfig: new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
                 {
                     ["ForwardedHeaders:Enabled"] = "true",
                     ["ForwardedHeaders:KnownNetworks:0"] = "not-a-valid-cidr",
                 });
-            _ = factory.CreateClient();
+            using var client = factory.CreateClient();
+        };
+
+        act.Should().Throw<Microsoft.Extensions.Options.OptionsValidationException>().WithMessage("*ForwardedHeaders*");
+    }
+
+    [Fact]
+    public void StartupValidationPreservesOptionsValidationExceptionWhenHostDisposesBeforeStart()
+    {
+        var hostDisposed = new HostDisposalSignal();
+
+        var act = () =>
+        {
+            using var factory = CreateFactory(
+                extraConfig: new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["ForwardedHeaders:Enabled"] = "true",
+                    ["ForwardedHeaders:KnownNetworks:0"] = "not-a-valid-cidr",
+                },
+                configureServices: services =>
+                {
+                    services.AddSingleton(_ => new HostDisposalTracker(hostDisposed));
+                    services.AddOptions<ForwardedHeadersSettings>()
+                        .Validate<HostDisposalTracker>(static (
+                            _,
+                            _) => true);
+                },
+                beforeHostStart: () => hostDisposed.Wait(TimeSpan.FromSeconds(5)).Should().BeTrue());
+            using var client = factory.CreateClient();
         };
 
         act.Should().Throw<Microsoft.Extensions.Options.OptionsValidationException>().WithMessage("*ForwardedHeaders*");
@@ -244,7 +274,7 @@ public sealed class UploadApiOwaspSecurityTests : IDisposable
     [Fact]
     public async Task UnhandledExceptionReturnsSanitizedRfc9457ProblemDetailsWithoutInternalDisclosure()
     {
-        using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+        using var factory = new UploadApiWebApplicationFactory(builder =>
         {
             Directory.CreateDirectory(_tempRoot);
             builder.UseEnvironment("Production");
@@ -393,50 +423,59 @@ public sealed class UploadApiOwaspSecurityTests : IDisposable
         readyBody.Should().NotContain(_tempRoot);
     }
 
-    private WebApplicationFactory<Program> CreateFactory(
+    private UploadApiWebApplicationFactory CreateFactory(
         string environment = "Development",
         IDictionary<string, string?>? extraConfig = null,
-        bool replaceWithCleanFakeScanner = false)
+        bool replaceWithCleanFakeScanner = false,
+        Action<IServiceCollection>? configureServices = null,
+        Action? beforeHostStart = null)
     {
         Directory.CreateDirectory(_tempRoot);
-        return new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
-        {
-            builder.UseEnvironment(environment);
-            builder.ConfigureAppConfiguration((
-                _,
-                config) =>
+        return new UploadApiWebApplicationFactory(
+            builder =>
             {
-                var values = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
+                builder.UseEnvironment(environment);
+                builder.ConfigureAppConfiguration((
+                    _,
+                    config) =>
                 {
-                    ["Uploads:DataRoot"] = _tempRoot,
-                };
-                if (extraConfig is not null)
-                {
-                    foreach (var kv in extraConfig)
+                    var values = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase)
                     {
-                        values[kv.Key] = kv.Value;
+                        ["Uploads:DataRoot"] = _tempRoot,
+                    };
+                    if (extraConfig is not null)
+                    {
+                        foreach (var kv in extraConfig)
+                        {
+                            values[kv.Key] = kv.Value;
+                        }
                     }
+
+                    config.AddInMemoryCollection(values);
+                });
+
+                if (replaceWithCleanFakeScanner)
+                {
+                    builder.ConfigureServices(services =>
+                    {
+                        services.AddFileTransfer(ft => ft
+                            .ReplacePipeline(
+                                "demo",
+                                p => p
+                                    .UseStaging("shared")
+                                    .AllowMimeTypes("text/plain", "image/png", "application/pdf")
+                                    .RequireMimeExtensionMatch()
+                                    .UseLibmagicMimeDetector()
+                                    .UseScanner(_ => new FakeCleanScanner())));
+                    });
                 }
 
-                config.AddInMemoryCollection(values);
-            });
-
-            if (replaceWithCleanFakeScanner)
-            {
-                builder.ConfigureServices(services =>
+                if (configureServices is not null)
                 {
-                    services.AddFileTransfer(ft => ft
-                        .ReplacePipeline(
-                            "demo",
-                            p => p
-                                .UseStaging("shared")
-                                .AllowMimeTypes("text/plain", "image/png", "application/pdf")
-                                .RequireMimeExtensionMatch()
-                                .UseLibmagicMimeDetector()
-                                .UseScanner(_ => new FakeCleanScanner())));
-                });
-            }
-        });
+                    builder.ConfigureServices(configureServices);
+                }
+            },
+            beforeHostStart);
     }
 
     private sealed class FakeCleanScanner : IUploadScanner
